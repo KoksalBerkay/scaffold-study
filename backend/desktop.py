@@ -55,6 +55,48 @@ def rebrand_after_start():
         print("branding skipped:", e)
 
 
+ZOOM_STEPS = (0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.5, 1.75, 2.0)
+
+
+def next_zoom(current: float, direction: int) -> float:
+    """One step in (1) or out (-1) from the current zoom; 0 goes back to normal size."""
+    if direction > 0:
+        return next((z for z in ZOOM_STEPS if z > current + 0.001), ZOOM_STEPS[-1])
+    if direction < 0:
+        return next((z for z in reversed(ZOOM_STEPS) if z < current - 0.001), ZOOM_STEPS[0])
+    return 1.0
+
+
+class Zoom:
+    """Browser-style zoom for the window (WebKit page zoom: text grows and the layout reflows).
+    The frontend calls this on Cmd +/-/0."""
+
+    def __init__(self):
+        self.window = None
+
+    def zoom(self, direction: int, level: float | None = None):
+        """Step the zoom, or set it to `level` (used to restore the saved one). Returns the new level."""
+        from PyObjCTools import AppHelper
+        from webview.platforms.cocoa import BrowserView
+        view = BrowserView.instances[self.window.uid].webview
+        done, result = threading.Event(), [1.0]
+
+        def apply():  # AppKit calls must run on the main thread
+            try:
+                if level is not None:
+                    new = min(max(float(level), ZOOM_STEPS[0]), ZOOM_STEPS[-1])
+                else:
+                    new = next_zoom(view.pageZoom(), int(direction))
+                view.setPageZoom_(new)
+                result[0] = new
+            finally:
+                done.set()
+
+        AppHelper.callAfter(apply)
+        done.wait(2)
+        return result[0]
+
+
 def scaffold_running(port: int) -> bool:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/settings", timeout=1) as r:
@@ -88,8 +130,12 @@ def start_server() -> tuple[int, uvicorn.Server | None]:
 def main():
     brand_macos_app()
     port, server = start_server()
-    webview.create_window("Scaffold", f"http://127.0.0.1:{port}/", width=1440, height=920, min_size=(900, 600),
-                          background_color="#0E1015", text_select=True)
+    zoom = Zoom()
+    window = webview.create_window("Scaffold", f"http://127.0.0.1:{port}/", width=1440, height=920, min_size=(900, 600),
+                                   background_color="#0E1015", text_select=True)
+    if sys.platform == "darwin":
+        zoom.window = window
+        window.expose(zoom.zoom)
     storage = WORKSPACE / "webview"
     storage.mkdir(parents=True, exist_ok=True)
     # private_mode=False keeps localStorage (theme choice) between launches
