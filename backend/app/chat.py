@@ -665,17 +665,23 @@ REVISE_PROMPT = ("REVIEWER FEEDBACK. Fix every point and return the full revised
                  "Never reveal a result the student has not produced yet:\n")
 
 
+RECENT_MAX = 6000  # characters of each recent message the Reviewer sees in full
+
+
 def review_input(user_msg: dict, prior: list[dict], material_used: str, draft: str, rounds: list[dict]) -> str:
     """What the Reviewer sees (also used by the agent audit, so tests check exactly what the app sends)."""
     msgs = [m for m in prior[-6:] if m.get("role") in ("user", "assistant")]
 
-    def shown(i: int, m: dict) -> str:
-        # the message the student is answering is shown whole; older ones are shortened, and say so, so a cut is
-        # never mistaken for the tutor stopping mid-sentence
-        limit = 8000 if i == len(msgs) - 1 else 1500
-        t = m["content"] or ""
-        return t if len(t) <= limit else t[:limit] + "\n[… rest of this message left out here for length; the student saw all of it]"
-    recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {shown(i, m)}" for i, m in enumerate(msgs))
+    def shown(m: dict) -> str:
+        # recent messages are shown whole; a very long one keeps its start and its end (where a question's answer
+        # usually is) and says what was left out, so a cut is never mistaken for an unfinished or unanswered question
+        t = m.get("content") or ""
+        if len(t) <= RECENT_MAX:
+            return t
+        half = RECENT_MAX // 2
+        return (t[:half] + f"\n[… {len(t) - 2 * half} characters of this message left out here for length; "
+                "the student saw all of it …]\n" + t[-half:])
+    recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {shown(m)}" for m in msgs)
     earlier = "\n".join(f"Round {i + 1}: " + "; ".join(f"[{x.get('type')}] {x.get('fix', '')}" for x in rd["issues"])
                         for i, rd in enumerate(rounds) if rd.get("issues"))
     return (f"STUDENT'S LATEST MESSAGE:\n{user_msg.get('model_content') or user_msg.get('content')}\n\nRECENT CONVERSATION:\n{recent or '(start of chat)'}"
