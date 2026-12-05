@@ -1,23 +1,33 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  CalendarCheck, MessageSquarePlus, NotebookText, Settings, Sun, Moon, GraduationCap, Menu, X, MessageSquare,
+  CalendarCheck, MessageSquarePlus, NotebookText, Settings, GraduationCap, Menu, X, MessageSquare, PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react'
 import { api, apiRetry, isBusy } from './api'
+import { useAppearance } from './appearance'
 import { ToastProvider, useToast } from './components/ui'
+import Appearance from './components/Appearance'
 import ChatSidebar from './components/ChatSidebar'
 import PlanView from './views/PlanView'
 import SettingsView from './views/SettingsView'
 import NotesView from './views/NotesView'
 import ChatView from './views/ChatView'
 
-function useTheme() {
-  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'dark')
+/** The sidebar collapsed to an icon rail (saved). Cmd+\ (Ctrl+\ elsewhere) toggles it. */
+function useRail() {
+  const [rail, setRail] = useState(() => { try { return localStorage.getItem('scaffold-rail') === '1' } catch (e) { return false } })
+  useEffect(() => { try { localStorage.setItem('scaffold-rail', rail ? '1' : '0') } catch (e) { /* private mode */ } }, [rail])
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    try { localStorage.setItem('scaffold-theme', theme) } catch (e) { /* private mode */ }
-  }, [theme])
-  return [theme, () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))]
+    const k = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '\\') { e.preventDefault(); setRail((r) => !r) }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [])
+  return [rail, setRail]
 }
+
+const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘\\' : 'Ctrl+\\'
 
 function readRoute() {
   const h = window.location.hash.replace(/^#\/?/, '')
@@ -27,7 +37,8 @@ function readRoute() {
 
 function Shell() {
   const toast = useToast()
-  const [theme, toggleTheme] = useTheme()
+  const [look, setLook] = useAppearance()
+  const [rail, setRail] = useRail()
   const [route, setRoute] = useState(readRoute)
   const [chats, setChats] = useState([])
   const [pending, setPending] = useState(null) // first message for a new chat
@@ -104,15 +115,27 @@ function Shell() {
 
   const tutor = models?.roles?.tutor
   return (
-    <div className={`app ${navOpen ? 'nav-open' : ''}`}>
+    <div className={`app ${navOpen ? 'nav-open' : ''} ${rail ? 'rail' : ''}`}>
       <button className="menu-toggle icon-btn" onClick={() => setNavOpen(!navOpen)} aria-label={navOpen ? 'Close menu' : 'Open menu'}>
         {navOpen ? <X size={18} /> : <Menu size={18} />}
       </button>
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} />}
-      <aside className="sidebar">
+      <aside className="sidebar sidebar-rail" aria-label="Navigation" aria-hidden={!rail}>
+        <button className="icon-btn rail-btn" onClick={() => setRail(false)} title={`Expand sidebar (${SHORTCUT})`} aria-label="Expand sidebar"><PanelLeftOpen size={18} /></button>
+        <button className="icon-btn rail-btn" onClick={() => newChat()} title="New chat" aria-label="New chat"><MessageSquarePlus size={18} /></button>
+        <div className="rail-sep" />
+        <button className={`icon-btn rail-btn ${route.view === 'plan' ? 'on' : ''}`} onClick={() => go('plan')} title="Study plan" aria-label="Study plan"><CalendarCheck size={18} /></button>
+        <button className={`icon-btn rail-btn ${route.view === 'planchat' ? 'on' : ''}`} onClick={() => go('planchat')} title="Planner chat" aria-label="Planner chat"><MessageSquare size={17} /></button>
+        <button className={`icon-btn rail-btn ${route.view === 'notes' ? 'on' : ''}`} onClick={() => go('notes')} title="Notes" aria-label="Notes"><NotebookText size={18} /></button>
+        <div className="grow" />
+        {rail && <Appearance value={look} onChange={setLook} rail />}
+        <button className={`icon-btn rail-btn ${route.view === 'settings' ? 'on' : ''}`} onClick={() => go('settings')} title="Settings" aria-label="Settings"><Settings size={18} /></button>
+      </aside>
+      <aside className="sidebar sidebar-full" aria-hidden={rail}>
         <div className="brand">
           <span className="logo"><GraduationCap size={18} /></span>
-          <span>Scaffold</span>
+          <span className="grow">Scaffold</span>
+          <button className="icon-btn collapse-btn" onClick={() => setRail(true)} title={`Collapse sidebar (${SHORTCUT})`} aria-label="Collapse sidebar"><PanelLeftClose size={17} /></button>
         </div>
         <button className="btn primary block" onClick={() => newChat()}><MessageSquarePlus size={16} /> New chat</button>
         <nav className="nav">
@@ -133,9 +156,7 @@ function Shell() {
             <span className="grow">Settings</span>
             {tutor && <span className="model-pill" title="Tutor model">{tutor.model || tutor.provider}</span>}
           </button>
-          <button className="icon-btn" onClick={toggleTheme} aria-label="Toggle theme" title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
-            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-          </button>
+          {!rail && <Appearance value={look} onChange={setLook} />}
         </div>
       </aside>
       <main className="main">

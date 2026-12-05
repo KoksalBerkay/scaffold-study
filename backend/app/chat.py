@@ -1236,12 +1236,40 @@ async def rewind(cid: str, body: dict = Body(...)):
             meta.pop("compact_ts", None)
             meta.pop("context", None)
             save_meta(meta)
+    _detach_cards(cid, ts)
     meta = load_meta(cid)
     if meta.get("last_error"):
         meta.pop("last_error", None)
         save_meta(meta)
     broadcast({"type": "chats"})
     return _start_turn(cid, edited)
+
+
+def _detach_cards(cid: str, ts: float):
+    """Notes cards of the removed answers: one that changed the notes stays (marked, so its Undo is still there);
+    the others go."""
+    from .notesagent import load_cards
+    cards = load_cards(cid)
+    out = []
+    for c in cards:
+        if (c.get("msg_ts") or 0) < ts:
+            out.append(c)
+        elif c.get("undo") and c.get("status") == "done":
+            out.append({**c, "from_removed": True})
+    if out != cards:
+        write_atomic(chat_dir(cid) / "notes_log.json", json.dumps(out, indent=2))
+
+
+@router.delete("/api/chats/{cid}/notes/{card_id}")
+def dismiss_card(cid: str, card_id: str):
+    """Hide a notes card of a removed answer (the notes themselves are not changed)."""
+    from .notesagent import load_cards
+    cards = load_cards(cid)
+    card = next((c for c in cards if c["id"] == card_id), None)
+    if not card or not card.get("from_removed"):
+        raise HTTPException(400, "Only a card of a removed answer can be dismissed.")
+    write_atomic(chat_dir(cid) / "notes_log.json", json.dumps([c for c in cards if c["id"] != card_id], indent=2))
+    return {"ok": True}
 
 
 @router.delete("/api/chats/{cid}/queue/{qid}")

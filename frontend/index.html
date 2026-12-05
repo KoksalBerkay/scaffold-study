@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-mode="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,7 +8,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500&display=swap" />
     <script>
-      try { const q = new URLSearchParams(location.search).get('theme'); const t = q || localStorage.getItem('scaffold-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t } catch (e) {}
+      // the saved appearance, before the first paint (keep the theme list in step with src/appearance.js)
+      try {
+        const d = document.documentElement, ls = localStorage
+        const modes = { dark: 'dark', light: 'light', black: 'dark', arctic: 'dark', night: 'dark', 'sol-dark': 'dark', 'sol-light': 'light', paper: 'light' }
+        const q = new URLSearchParams(location.search).get('theme')
+        const t = q || ls.getItem('scaffold-theme')
+        if (modes[t]) d.dataset.theme = t
+        d.dataset.mode = modes[d.dataset.theme] || 'dark'
+        const acc = ls.getItem('scaffold-accent'); if (acc) d.dataset.accent = acc
+        d.dataset.text = ls.getItem('scaffold-text') || 'm'
+        d.dataset.width = ls.getItem('scaffold-width') || 'normal'
+      } catch (e) {}
     </script>
   </head>
   <body>

@@ -3,7 +3,7 @@ import {
   ArrowUp, ArrowDown, Paperclip, X, ShieldCheck, ShieldAlert, ChevronDown, Loader2, Check, Image as ImageIcon,
   FileText, BookOpen, ClipboardPaste, CalendarCheck, Sparkles, Search, Library, FolderOpen, Square,
   CornerDownRight, Clock3, Layers, Terminal, NotebookPen, MessageSquareReply,
-  Undo2,
+  Undo2, Copy, Pencil, RotateCcw,
 } from 'lucide-react'
 import { api, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
@@ -203,12 +203,78 @@ function QueueList({ queue, onRemove, onSendNow, busy }) {
   )
 }
 
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch (e) {
+    const ta = document.createElement('textarea')
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'
+    document.body.appendChild(ta); ta.select()
+    const ok = document.execCommand('copy'); ta.remove(); return ok
+  }
+}
+
+/** Copy, and for your own messages Edit (and Resend on the last one). Shown only while the message is hovered. */
+function MessageActions({ m, locked, last, onEdit, onResend }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => { if (await copyText(m.content || '')) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }
+  return (
+    <div className="msg-actions">
+      {m.content && <button className={`msg-act ${copied ? 'done' : ''}`} onClick={copy} title={copied ? 'Copied' : 'Copy'} aria-label="Copy message">{copied ? <Check size={13} /> : <Copy size={13} />}</button>}
+      {m.role === 'user' && !locked && last && <button className="msg-act" onClick={onEdit} title="Edit and send again" aria-label="Edit message"><Pencil size={13} /></button>}
+      {m.role === 'user' && !locked && last && <button className="msg-act" onClick={onResend} title="Send again (get a new answer)" aria-label="Send again"><RotateCcw size={13} /></button>}
+    </div>
+  )
+}
+
+/** Editing a sent message in place: Enter sends, Shift+Enter is a new line, Esc cancels. */
+function EditBox({ m, later, onCancel, onSend }) {
+  const [text, setText] = useState(m.content || '')
+  const [sending, setSending] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    const ta = ref.current
+    if (!ta) return
+    ta.focus({ preventScroll: true })
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+    ta.closest('.msg-edit')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [])
+  useEffect(() => { const ta = ref.current; if (ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 320) + 'px' } }, [text])
+  const go = async () => {
+    if (!text.trim() && !m.attachments?.length) return
+    setSending(true)
+    if (!(await onSend(text))) setSending(false)
+  }
+  return (
+    <div className="msg-edit">
+      <textarea ref={ref} value={text} onChange={(e) => setText(e.target.value)} disabled={sending}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onCancel() }
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); go() }
+        }} />
+      <div className="msg-edit-bar">
+        <span className="hint">{later > 0 ? `Sends this instead. The ${later} later message${later > 1 ? 's are' : ' is'} replaced; notes and files they changed stay.` : 'Sends this instead and gets a new answer.'}</span>
+        <button className="btn small" onClick={onCancel} disabled={sending}>Cancel</button>
+        <button className="btn small primary" onClick={go} disabled={sending || (!text.trim() && !m.attachments?.length)}>{sending ? <Loader2 size={13} className="spin" /> : 'Send'}</button>
+      </div>
+    </div>
+  )
+}
+
 /** One message. Memoized: typing in the box must not re-render (re-parse Markdown and math for) the whole chat. */
-const MessageItem = memo(function MessageItem({ m, cards, chatId, planner, divider, onCard }) {
+const MessageItem = memo(function MessageItem({ m, cards, chatId, planner, divider, onCard, locked, last, latest, later, onRewind, onEditStart }) {
+  const [editing, setEditing] = useState(false)
+  useEffect(() => { if (locked) setEditing(false) }, [locked])
+  if (editing) {
+    return (
+      <div className="msg user editing">
+        <EditBox m={m} later={later} onCancel={() => setEditing(false)}
+          onSend={async (t) => { const ok = await onRewind(m, t); if (ok) setEditing(false); return ok }} />
+      </div>
+    )
+  }
   return (
     <>
       {divider && <div className="source-divider"><span>{divider === 'codex' ? <><Terminal size={12} /> In the Codex app</> : <><Sparkles size={12} /> Continued in Scaffold</>}</span></div>}
-      <div className={`msg ${m.role}`}>
+      <div className={`msg ${m.role} ${latest ? 'latest' : ''}`}>
         {m.role === 'assistant' && <div className="avatar tutor"><Sparkles size={15} /></div>}
         <div className="bubble">
           {m.attachments?.length > 0 && (
@@ -228,8 +294,10 @@ const MessageItem = memo(function MessageItem({ m, cards, chatId, planner, divid
           )}
           {m.role === 'assistant' && !planner && m.source !== 'codex' && <ReviewBadge review={m.review} />}
           {m.role === 'assistant' && <HowMade m={m} />}
+          {m.role === 'assistant' && <MessageActions m={m} locked />}
           {cards.map((c) => <NotesCard key={c.id} card={c} chatId={chatId} onUpdate={onCard} />)}
         </div>
+        {m.role === 'user' && <MessageActions m={m} locked={locked || !onRewind} last={last} onEdit={() => { onEditStart?.(); setEditing(true) }} onResend={() => onRewind(m, null)} />}
       </div>
     </>
   )
@@ -238,7 +306,7 @@ const MessageItem = memo(function MessageItem({ m, cards, chatId, planner, divid
 const NO_CARDS = []
 const NEAR_BOTTOM = 48 // px from the bottom that still counts as "at the bottom"
 
-const MessageList = memo(function MessageList({ messages, cards, chatId, codex, planner, onCard }) {
+const MessageList = memo(function MessageList({ messages, cards, chatId, codex, planner, onCard, locked, onRewind, onEditStart }) {
   // notes cards by message, and Codex/Scaffold dividers, computed once per change (not per keystroke)
   const byTs = useMemo(() => {
     const map = new Map()
@@ -246,20 +314,25 @@ const MessageList = memo(function MessageList({ messages, cards, chatId, codex, 
     return map
   }, [cards])
   let prevSource = null
+  const lastUser = messages.reduce((k, m, i) => (m.role === 'user' ? i : k), -1)
+  const lastAsst = messages.reduce((k, m, i) => (m.role === 'assistant' ? i : k), -1)
   return messages.map((m, i) => {
     if (m.role === 'event') return <CompactDivider key={i} text={m.content} />
     const here = m.source === 'codex' ? 'codex' : 'scaffold'
     const divider = codex && prevSource !== here && !(prevSource === null && here === 'codex') ? here : null
     prevSource = here
     return <MessageItem key={i} m={m} cards={(m.role === 'assistant' && byTs.get(m.ts)) || NO_CARDS} chatId={chatId}
-      planner={planner} divider={divider} onCard={onCard} />
+      planner={planner} divider={divider} onCard={onCard} locked={locked} last={i === lastUser}
+      latest={i === lastUser || i === lastAsst}
+      later={m.role === 'user' ? messages.slice(i + 1).filter((x) => x.role === 'user' || x.role === 'assistant').length : 0}
+      onRewind={onRewind} onEditStart={onEditStart} />
   })
 })
 
 const NOTE_STATUS = { working: 'Notes agent is writing your notes…', reviewing: 'Notes reviewer is checking the change…', fixing: 'Fixing what the notes reviewer found…' }
 
 /** What the course's Notes agent did after this answer, with a box to correct it. */
-function NotesCard({ card, chatId, onUpdate }) {
+function NotesCard({ card, chatId, onUpdate, onDismiss }) {
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -288,6 +361,7 @@ function NotesCard({ card, chatId, onUpdate }) {
         {busy ? <Loader2 size={14} className="spin" /> : <NotebookPen size={14} />}
         <span className="notes-card-title">{busy || (card.status === 'done' ? 'Notes updated' : card.status === 'nothing' ? 'No new notes needed' : card.status === 'undone' ? 'Notes update undone' : 'Notes failed')}</span>
         {fixes > 0 && !busy && <span className="tiny muted">· reviewer fixed {fixes}</span>}
+        {card.from_removed && <span className="tiny muted">· from an answer you removed</span>}
         {canUndo && <button className="link small push-right" onClick={undo} disabled={sending} title="Put the changed sections back as they were before this update"><Undo2 size={13} /> Undo</button>}
         {!busy && <button className={`link small ${canUndo ? '' : 'push-right'}`} onClick={() => setOpen(!open)}><MessageSquareReply size={13} /> {card.status === 'nothing' ? 'Take notes anyway' : 'Correct'}</button>}
       </div>
@@ -317,6 +391,7 @@ function NotesCard({ card, chatId, onUpdate }) {
           <button className="btn small primary" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 size={13} className="spin" /> : 'Send'}</button>
         </div>
       )}
+      {onDismiss && !busy && <button className="link small notes-dismiss" onClick={onDismiss}><X size={12} /> Dismiss (keeps the notes as they are)</button>}
     </div>
   )
 }
@@ -665,6 +740,31 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     setChat(meta)
   }
 
+  // edit a sent message (text) or send it again (text null): the chat goes back to just before it
+  const rewind = async (m, newText) => {
+    setFailed(null)
+    followBottom()
+    try {
+      await api(`/api/chats/${chatId}/rewind`, { method: 'POST', body: { ts: m.ts, ...(newText != null ? { text: newText } : {}) } })
+    } catch (e) {
+      toast({ kind: 'error', title: newText != null ? 'Not sent' : 'Could not send it again', text: e.message, timeout: 10000 })
+      return false
+    }
+    setBusy({ stage: 'context', elapsed: 0, detail: '', rounds: 0, activity: [] })
+    await load()
+    track()
+    return true
+  }
+  const rewindRef = useRef(rewind)
+  rewindRef.current = rewind
+  const onRewind = useCallback((m, t) => rewindRef.current(m, t), [])
+  // editing a message: stop following the bottom, so the edit box can stay in view
+  const onEditStart = useCallback(() => { stick.current = false }, [])
+  const dismissCard = async (id) => {
+    try { await api(`/api/chats/${chatId}/notes/${id}`, { method: 'DELETE' }); setCards((cs) => cs.filter((c) => c.id !== id)) }
+    catch (e) { toast({ kind: 'error', text: e.message }) }
+  }
+
   const retry = async () => {
     setFailed(null)
     followBottom()
@@ -765,8 +865,10 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
           </div>
         )}
         {chat?.kind === 'planner' && messages.length <= 1 && <Pitch />}
-        <MessageList messages={messages} cards={cards} chatId={chatId} codex={!!chat?.codex} planner={chat?.kind === 'planner'} onCard={upsertCard} />
-        {cards.filter((c) => !messages.some((m) => m.ts === c.msg_ts)).map((c) => <NotesCard key={c.id} card={c} chatId={chatId} onUpdate={upsertCard} />)}
+        <MessageList messages={messages} cards={cards} chatId={chatId} codex={!!chat?.codex} planner={chat?.kind === 'planner'} onCard={upsertCard}
+          locked={!!busy || queue.length > 0} onRewind={onRewind} onEditStart={onEditStart} />
+        {cards.filter((c) => !messages.some((m) => m.ts === c.msg_ts)).map((c) => <NotesCard key={c.id} card={c} chatId={chatId} onUpdate={upsertCard}
+          onDismiss={c.from_removed ? () => dismissCard(c.id) : null} />)}
         {busy && <Pending {...busy} kind={chat?.kind} codex={!!chat?.codex} />}
         {!busy && failed && (
           <div className="msg assistant">
