@@ -111,6 +111,106 @@ def _history_ids(info: dict) -> list[str]:
     return ids
 
 
+APP_SERVER_TIMEOUT = 20      # seconds for a short app-server request (reverting)
+LIST_TIMEOUT = 8             # seconds for listing a thread's turns (history falls back to the stored turns)
+_live_turns: dict[str, tuple[tuple, list[str]]] = {}  # thread -> (its rollout file and update time, turn ids)
+
+
+class _AppServer:
+    """A short-lived `codex app-server` for one or two requests, usable from plain (non-async) code. Codex's own
+    protocol is the stable way to learn which turns a thread has now: its history files are internal (paged,
+    compressed when old, and rewritten when a turn is edited or reverted)."""
+
+    def __init__(self):
+        import queue
+        import subprocess
+        import threading
+        self.proc = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.lines: "queue.Queue[str | None]" = queue.Queue()
+        self.n = 0
+
+        def pump():
+            for line in self.proc.stdout:
+                self.lines.put(line)
+            self.lines.put(None)
+        threading.Thread(target=pump, daemon=True).start()
+        self.call("initialize", {"clientInfo": {"name": "scaffold", "version": "1.0"}})
+        self._send({"method": "initialized"})
+
+    def _send(self, msg: dict):
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+
+    def call(self, method: str, params: dict, timeout: float = APP_SERVER_TIMEOUT) -> dict:
+        import queue
+        self.n += 1
+        i = self.n
+        self._send({"id": i, "method": method, "params": params})
+        end = time.time() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, end - time.time()))
+            except queue.Empty:
+                raise LLMError(f"Codex did not answer {method} in time.")
+            if line is None:
+                raise LLMError("Codex app-server stopped.")
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
+            if msg.get("id") == i:
+                if msg.get("error"):
+                    detail = str(msg["error"].get("message") or msg["error"])
+                    if "active writer" in detail:
+                        raise WriterBusy("This chat is open in the Codex app (or VS Code), which is holding it.")
+                    raise LLMError(f"Codex: {detail[:300]}")
+                return msg.get("result") or {}
+            if time.time() > end:
+                raise LLMError(f"Codex did not answer {method} in time.")
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def _list_turn_ids(srv: _AppServer, tid: str) -> list[str]:
+    ids: list[str] = []
+    cursor = None
+    for _ in range(100):
+        r = srv.call("thread/turns/list", {"threadId": tid, "limit": 100, **({"cursor": cursor} if cursor else {})},
+                     timeout=LIST_TIMEOUT)
+        ids += [t["id"] for t in r.get("data") or []]
+        cursor = r.get("nextCursor")
+        if not cursor:
+            break
+    return ids
+
+
+def live_turn_ids(info: dict) -> set[str] | None:
+    """The turns the thread has now, as Codex itself lists them (a turn edited away or reverted is not there).
+    Cached until the thread changes. None when Codex cannot be asked (then every stored turn is shown, as before)."""
+    key = (info.get("rollout_path"), info.get("updated"))
+    hit = _live_turns.get(info["id"])
+    if hit and hit[0] == key:
+        return set(hit[1])
+    if not shutil.which("codex"):
+        return None
+    try:
+        with _AppServer() as srv:
+            ids = _list_turn_ids(srv, info["id"])
+    except Exception:
+        return None
+    _live_turns[info["id"]] = (key, ids)
+    return set(ids)
+
+
 def _item_text(item_json: str | None) -> str:
     if not item_json:
         return ""
@@ -150,10 +250,23 @@ def history(tid: str) -> list[dict]:
     if not info or not con:
         return []
     ids = _history_ids(info)
+    live = live_turn_ids(info)
     with con:
-        turns = con.execute(
-            f"select turn_id, thread_id, status, started_at, first_user_item_id, final_agent_item_id from thread_turns "
-            f"where thread_id in ({','.join('?' * len(ids))}) order by started_at, rollout_ordinal", ids).fetchall()
+        if live is not None:
+            # Codex's own list of turns: also turns on older history pages, never ones edited away or reverted
+            turns, want = [], list(live)
+            for k in range(0, len(want), 500):
+                chunk = want[k:k + 500]
+                turns += con.execute(
+                    f"select turn_id, thread_id, status, started_at, first_user_item_id, final_agent_item_id, rollout_ordinal "
+                    f"from thread_turns where turn_id in ({','.join('?' * len(chunk))})", chunk).fetchall()
+            turns = sorted({(t["thread_id"], t["turn_id"]): t for t in turns}.values(),
+                           key=lambda t: (t["started_at"] or 0, t["rollout_ordinal"] or 0))
+            ids = list(dict.fromkeys([*ids, *(t["thread_id"] for t in turns)]))
+        else:
+            turns = con.execute(
+                f"select turn_id, thread_id, status, started_at, first_user_item_id, final_agent_item_id from thread_turns "
+                f"where thread_id in ({','.join('?' * len(ids))}) order by started_at, rollout_ordinal", ids).fetchall()
         turns = turns[-MAX_TURNS_SHOWN:]
         compacted = {(r["thread_id"], r["turn_id"]) for r in con.execute(
             f"select thread_id, turn_id from thread_items where thread_id in ({','.join('?' * len(ids))}) "
@@ -170,7 +283,7 @@ def history(tid: str) -> list[dict]:
             answer = _item_text(item(t["final_agent_item_id"]))
             ts = float(t["started_at"] or 0)
             if user:
-                out.append({"role": "user", "content": user, "ts": ts, "source": "codex"})
+                out.append({"role": "user", "content": user, "ts": ts, "source": "codex", "turn_id": t["turn_id"]})
             if (t["thread_id"], t["turn_id"]) in compacted:
                 out.append({"role": "event", "kind": "compaction", "ts": ts + 0.25, "source": "codex",
                             "content": "Context compacted: Codex summarized the older part of this chat to make room."})
@@ -472,6 +585,20 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
         raise LLMError(friendly_error("codex", (failure or "") + "\n" + err[-4000:], model or "")
                        or f"Codex stopped without an answer (exit {code}).")
     yield ("final", final)
+
+
+def revert_before(tid: str, turn_id: str):
+    """Remove a turn and every later one from the thread's history (Codex's thread/revert): the model no longer sees
+    them, and Codex's prompt cache still covers what came before. Files the removed turns changed are not reverted.
+    Raises WriterBusy when the Codex app or VS Code holds the thread."""
+    if not shutil.which("codex"):
+        raise LLMError("Codex CLI not found.")
+    with _AppServer() as srv:
+        srv.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+        if turn_id not in _list_turn_ids(srv, tid):
+            raise LLMError("That message is no longer in the Codex chat.")
+        srv.call("thread/revert", {"threadId": tid, "beforeTurnId": turn_id})
+    _live_turns.pop(tid, None)
 
 
 async def compact(tid: str, timeout: float = 600):

@@ -1167,6 +1167,83 @@ async def send_message(cid: str, body: dict = Body(...)):
     return {"ok": True, "queued": item, "queue": q}
 
 
+def _rewrite_transcript(cid: str, msgs: list[dict]):
+    write_atomic(chat_dir(cid) / "transcript.jsonl", "".join(json.dumps(m) + "\n" for m in msgs))
+
+
+@router.post("/api/chats/{cid}/rewind")
+async def rewind(cid: str, body: dict = Body(...)):
+    """Edit a message you sent, or send it again: the chat goes back to just before it (that message and every
+    later one are removed) and the message is sent again, edited if "text" is given. Notes, plan and file changes
+    made by the removed answers stay. In a chat linked to Codex the Codex thread is rewound too (thread/revert)."""
+    from . import codexlink, jobs
+    meta = load_meta(cid)
+    key = f"chat:{cid}"
+    if jobs.running(key):
+        raise HTTPException(409, "Wait for the current answer to finish (or stop it) first.")
+    ts = body.get("ts")
+    if (chat_dir(cid) / "steer.json").exists() or load_queue(cid):
+        raise HTTPException(409, "Send or remove the queued messages first.")
+    if meta.get("codex"):
+        from .codexchat import display_messages
+        shown = display_messages(cid, meta)
+    else:
+        shown = load_messages(cid)
+    target = next((m for m in shown if m.get("role") == "user" and m.get("ts") == ts), None)
+    if not target:
+        raise HTTPException(404, "That message is no longer in this chat.")
+    text = body.get("text")
+    edited = {"text": (text if text is not None else target.get("content") or "").strip(),
+              "attachments": body.get("attachments") if body.get("attachments") is not None else target.get("attachments") or []}
+    if not edited["text"] and not edited["attachments"]:
+        raise HTTPException(400, "Write a message or attach something first.")
+    if meta.get("codex"):
+        tid = meta["codex"]["thread"]
+        info = codexlink.thread_info(tid)
+        if not info:
+            raise HTTPException(400, "This Codex chat no longer exists in Codex.")
+        if codexlink.busy(tid):
+            raise HTTPException(409, "This chat is busy in Codex right now. Wait until it finishes there.")
+        turn = target.get("turn_id")
+        if not turn:
+            # a message Scaffold sent: its first Codex turn is the first one that started after it was saved
+            # (the Reviewer's revision turns that followed are removed with it)
+            later = [m for m in codexlink.history(tid) if m["role"] == "user" and m.get("turn_id")
+                     and m["content"].lstrip().startswith(codexlink.SCAFFOLD_MARK) and m["ts"] >= int(ts or 0)]
+            turn = later[0]["turn_id"] if later else None
+        try:
+            if turn:
+                await asyncio.to_thread(codexlink.revert_before, tid, turn)
+        except codexlink.WriterBusy:
+            raise HTTPException(409, "This chat is open in the Codex app (or VS Code), which is holding it. "
+                                     "Close it there, or edit the message there.")
+        except llm.LLMError as e:
+            raise HTTPException(400, str(e))
+        meta = load_meta(cid)
+        meta["codex"].pop("memory_hash", None)  # the turn that carried the memory may be gone: send it again
+        save_meta(meta)
+        _rewrite_transcript(cid, [m for m in load_messages(cid) if (m.get("ts") or 0) < ts])
+    else:
+        msgs = load_messages(cid)
+        idx = next(i for i, m in enumerate(msgs) if m.get("role") == "user" and m.get("ts") == ts)
+        kept = msgs[:idx]
+        _rewrite_transcript(cid, kept)
+        # a summary that covers removed messages must not bring them back: drop it (it is rebuilt later)
+        talk = [m for m in kept if m.get("role") in ("user", "assistant")]
+        if (meta.get("summary_upto") or 0) > len(talk) or (meta.get("compact_ts") or 0) > (ts or 0):
+            (chat_dir(cid) / "summary.md").unlink(missing_ok=True)
+            meta.pop("summary_upto", None)
+            meta.pop("compact_ts", None)
+            meta.pop("context", None)
+            save_meta(meta)
+    meta = load_meta(cid)
+    if meta.get("last_error"):
+        meta.pop("last_error", None)
+        save_meta(meta)
+    broadcast({"type": "chats"})
+    return _start_turn(cid, edited)
+
+
 @router.delete("/api/chats/{cid}/queue/{qid}")
 async def unqueue(cid: str, qid: str):
     from . import jobs
