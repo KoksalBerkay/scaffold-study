@@ -667,8 +667,15 @@ REVISE_PROMPT = ("REVIEWER FEEDBACK. Fix every point and return the full revised
 
 def review_input(user_msg: dict, prior: list[dict], material_used: str, draft: str, rounds: list[dict]) -> str:
     """What the Reviewer sees (also used by the agent audit, so tests check exactly what the app sends)."""
-    recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {m['content'][:1500]}"
-                         for m in prior[-6:] if m.get("role") in ("user", "assistant"))
+    msgs = [m for m in prior[-6:] if m.get("role") in ("user", "assistant")]
+
+    def shown(i: int, m: dict) -> str:
+        # the message the student is answering is shown whole; older ones are shortened, and say so, so a cut is
+        # never mistaken for the tutor stopping mid-sentence
+        limit = 8000 if i == len(msgs) - 1 else 1500
+        t = m["content"] or ""
+        return t if len(t) <= limit else t[:limit] + "\n[… rest of this message left out here for length; the student saw all of it]"
+    recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {shown(i, m)}" for i, m in enumerate(msgs))
     earlier = "\n".join(f"Round {i + 1}: " + "; ".join(f"[{x.get('type')}] {x.get('fix', '')}" for x in rd["issues"])
                         for i, rd in enumerate(rounds) if rd.get("issues"))
     return (f"STUDENT'S LATEST MESSAGE:\n{user_msg.get('model_content') or user_msg.get('content')}\n\nRECENT CONVERSATION:\n{recent or '(start of chat)'}"
