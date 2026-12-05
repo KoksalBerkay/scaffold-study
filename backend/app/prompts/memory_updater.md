@@ -22,6 +22,7 @@ Choose where the rule belongs:
 - **course**: it only makes sense for this course (its notation, its exam style, how its notes should look, mistakes on its topics).
 - **general**: it is about how the student learns, whatever the subject ("explain why before how", "slower when a topic is new").
 When in doubt, choose course. Never write the same rule in both.
+A rule about the notes (how they look, their headings or sections, what goes into them) always goes under "Notes style for this course", never under the teaching preferences: the Tutor and the Reviewer do not see that section, the Notes agent does. A rule with a teaching part and a notes part is split into two.
 
 Contradictions. Read both files every time, not only the one you write to:
 - When the student's reply contradicts or narrows a rule in either file, remove or reword that rule in the file where it is, even if the new rule goes in the other file. A course rule "keep steps very small" and a general rule "avoid tiny steps" must never both stay.

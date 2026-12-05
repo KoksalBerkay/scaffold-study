@@ -161,20 +161,30 @@ def list_course_memories() -> list[str]:
     return sorted(p.stem for p in d.glob("*.md")) if d.exists() else []
 
 
-def get_memory(course: str | None = None) -> str:
-    """The general memory, plus the course's own memory when the chat belongs to a course."""
+NOTES_ONLY_SECTION = re.compile(r"^## Notes style\b.*?(?=^## |\Z)", re.M | re.S)
+
+
+def without_notes_rules(text: str) -> str:
+    """Memory without its "## Notes style…" sections: those rules are for the Notes agent, not for chat replies."""
+    return re.sub(r"\n{3,}", "\n\n", NOTES_ONLY_SECTION.sub("", text)).strip() + "\n"
+
+
+def get_memory(course: str | None = None, notes: bool = True) -> str:
+    """The general memory, plus the course's own memory when the chat belongs to a course. With notes=False the
+    notes-style rules are left out (the Tutor and Reviewer, who write and check chat replies, never apply them)."""
     p = memory_path()
     text = p.read_text() if p.exists() else DEFAULT_MEMORY
     if course:
         text = (f"# General (all courses)\n{text.strip()}\n\n"
                 f"# Only for {course}\n{get_course_memory(course).strip()}\n")
-    return text
+    return text if notes else without_notes_rules(text)
 
 
 def render_prompt(name: str, course: str | None = None, **values: str) -> str:
     text = get_prompt(name)
     values.setdefault("math_rules", get_prompt("math"))
-    values.setdefault("memory", get_memory(course))
+    # notes-style rules only reach the agents that write or check notes
+    values.setdefault("memory", get_memory(course, notes=name.startswith("notes")))
     for k, v in values.items():
         text = text.replace("{{" + k + "}}", v)
     return text

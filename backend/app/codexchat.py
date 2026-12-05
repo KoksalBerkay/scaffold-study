@@ -203,7 +203,7 @@ def tutor_files(steps: list[dict], cwd: str | None) -> dict:
 
 
 def _memory_block(meta: dict, course: str | None) -> tuple[str, str]:
-    mem = get_memory(course)
+    mem = get_memory(course, notes=False)
     h = hashlib.sha1(mem.encode()).hexdigest()[:12]
     if meta["codex"].get("memory_hash") == h:
         return "", h

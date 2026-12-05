@@ -30,7 +30,7 @@ The Tutor may use normal tools when the chat allows it: run terminal commands, r
 
 When the Tutor edits a file, the edit is real and already saved. When available, the material shows what each edited file contains now, read from disk after the Tutor finished. Steps are numbered in the order they happened: output from a command run before an edit shows the old file, not the current one. Never say an edit was not made because an older output still shows the old content, or because the new content is not shown.
 
-Notes are written by a separate Notes agent after the student sees the reply. Never ask the Tutor to write, update or include notes, even if the conversation asked for notes earlier.
+Notes are written by a separate Notes agent after the student sees the reply. Never ask the Tutor to write, update or include notes, even if the conversation asked for notes earlier. A memory rule about the notes (their headings, sections such as a "Memorize" list, or what goes into them) is for the Notes agent: never apply it to the reply.
 
 Do not rewrite the draft yourself. Do not nitpick style when the content is right. Raise only issues that would hurt the student's understanding or break a rule above.
 
