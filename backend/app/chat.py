@@ -983,6 +983,43 @@ def write_memory_files(course: str | None, updates: dict[str, str]) -> list[str]
     return written
 
 
+EXPLICIT_MEMORY = ("THE STUDENT EXPLICITLY ASKED TO SAVE THIS TO MEMORY (with /remember or the \"Save to memory\" option). "
+                   "It is a lasting rule: answer \"changed\": true and save it, worded as a rule, unless a rule that says "
+                   "the same is already in one of the files. A rule that says the opposite is replaced. If the message "
+                   "complains about something that went wrong, save the rule that prevents it next time.")
+
+
+def _last_tutor(cid: str) -> str:
+    from .codexchat import display_messages
+    meta = load_meta(cid)
+    msgs = display_messages(cid, meta) if meta.get("codex") else load_messages(cid)
+    tutors = [m for m in msgs if m["role"] == "assistant"]
+    return tutors[-1]["content"] if tutors else ""
+
+
+async def remember(cid: str, text: str, context: str = "") -> dict:
+    """Save what the student explicitly asked to remember (the /remember command, the notes card's "Save to memory").
+    Returns {"changed": bool, "message": what to show}."""
+    course = chat_course(load_meta(cid))
+    prev = context or _last_tutor(cid) or "(no earlier message)"
+    user = memory_input(course, prev, text) + "\n\n" + EXPLICIT_MEMORY
+    try:
+        out = await llm.complete("background", render_prompt("memory_updater"), [{"role": "user", "content": user}])
+    except Exception as e:
+        return {"changed": False, "message": f"Memory was not saved: {str(e)[:200]}"}
+    data = parse_json(out)
+    if data is None:
+        return {"changed": False, "message": "Memory was not saved: the memory updater gave no usable answer. Try again."}
+    written = write_memory_files(course, memory_updates(data, course)) if data.get("changed") else []
+    if not written:
+        return {"changed": False, "message": "Already in memory: nothing new to save."}
+    summary = data.get("change_summary") or "Memory updated"
+    where = {("course",): course, ("general",): "All courses"}.get(tuple(written), f"All courses + {course}")
+    message = f"{where}: {summary}"
+    broadcast({"type": "memory", "summary": message, "chat": cid})
+    return {"changed": True, "message": message}
+
+
 async def memory_job(cid: str, user_msg: dict, asst: dict, prev: str):
     try:
         if not prev:
@@ -1197,7 +1234,7 @@ async def compact_turn(cid: str):
 
 @router.post("/api/chats/{cid}/command")
 async def run_command(cid: str, body: dict = Body(...)):
-    """Slash commands typed in the composer: /compact, /notes <request>, /review on|off, /stop."""
+    """Slash commands typed in the composer: /compact, /notes <request>, /remember <rule>, /review on|off, /stop."""
     from . import jobs
     load_meta(cid)
     name = (body.get("name") or "").strip().lstrip("/").lower()
@@ -1226,7 +1263,12 @@ async def run_command(cid: str, body: dict = Body(...)):
         from . import notesagent
         card = await notesagent.direct_request(cid, args)
         return {"ok": True, "card": card}
-    raise HTTPException(400, f"Unknown command /{name}. Try /compact, /notes, /review or /stop.")
+    if name == "remember":
+        if not args:
+            raise HTTPException(400, "Say what to remember, e.g. /remember never remove existing notes unless I ask")
+        res = await remember(cid, args)
+        return {"ok": res["changed"], "message": res["message"]}
+    raise HTTPException(400, f"Unknown command /{name}. Try /compact, /notes, /remember, /review or /stop.")
 
 
 @router.post("/api/chats/{cid}/retry")

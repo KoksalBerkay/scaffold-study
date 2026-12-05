@@ -107,6 +107,7 @@ To replace one section (the heading line and everything under it, up to the next
 ## <the exact heading line>
 <the full new content of that section>
 SECTION>>>
+A SECTION edit replaces everything under that heading, so its content must contain every existing line of the section plus what you add. Edit a section only after you have seen all of it (in CURRENT CONTENT or with read_note). Existing lines are never deleted silently: a section edit that drops them is sent back, and the lines are kept anyway. Only when the student asked to remove or rewrite existing lines, write the first line as `<<<SECTION notes/<Folder>/<File>.md REPLACE`; the Notes reviewer checks that they asked.
 
 To create a new file, or to rewrite a short file completely:
 <<<FILE notes/<Folder>/<File>.md
@@ -120,7 +121,7 @@ To save a lasting rule about how this student wants notes for this course:
 <<<RULE <one sentence rule> RULE>>>
 Write a RULE only for a new lasting preference that the current STUDENT FEEDBACK message itself states. Never write a RULE to repeat or reword one already in the "Notes style" rules in memory above, one you saved earlier, or one from an earlier message; never write one in reply to a NEW LESSON, a NOTES REVIEWER message or a NOT SAVED message. Write the rule exactly as narrow as the student meant it. "Spell it Gram-Schmidt" is about that name, not about hyphens in every file name. A correction about one note is not a rule unless the student says it applies generally ("always", "from now on", "for all notes").
 
-If you need to read a note you were not given:
+If you need to read a note you were not given (paths as in FILES IN THIS FOLDER, e.g. "<Folder>/<File>.md"):
 <<TOOL read_note {"path": "<path inside the notes folder>"}>>
 <<TOOL read_note {"path": "<path>", "heading": "### Exercise 7 (5 pts)"}>>   (one section of a long note)
 When the context gives a STUDENT'S PROJECT FOLDER, to read the student's code (paths relative to that folder; line numbers are shown):

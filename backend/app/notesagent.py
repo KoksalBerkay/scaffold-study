@@ -29,6 +29,8 @@ GENERAL = "General"
 HISTORY_KEEP = 10            # messages of the agent's own conversation sent each time (the rest is summarized)
 MAX_FILE_CHARS = 12_000      # notes up to this size are given in full; longer ones as outline + relevant sections
 SECTION_BUDGET = 10_000      # characters of relevant sections given from a long note
+UNDO_MAX = 40_000            # sections larger than this (old + new) are not kept for Undo
+TOP_SECTION_MAX = 6_000      # a short top-level section (e.g. "# Memorize") of a long note is always given in full
 SECTION_RE = re.compile(r"<<<SECTION\s+(.+?)\s*\n(.*?)(?:\nSECTION>>>|(?=\n<<<(?:SECTION|FILE|RULE))|\Z)", re.S)
 FILE_RE = re.compile(r"<<<FILE\s+(.+?)\s*\n(.*?)(?:\nFILE>>>|(?=\n<<<(?:SECTION|FILE|RULE))|\Z)", re.S)
 RULE_RE = re.compile(r"<<<RULE\s+(.*?)\s*RULE>>>", re.S)
@@ -189,6 +191,14 @@ def apply_section(text: str, section: str) -> tuple[str, str, str]:
     return "\n".join(new_lines).rstrip("\n") + "\n", old, "updated"
 
 
+def _section_mode(path: str) -> tuple[str, bool]:
+    """`notes/X.md REPLACE` marks a section edit that may delete existing lines (the student asked for it)."""
+    path = path.strip()
+    if path.endswith(" REPLACE"):
+        return path[: -len(" REPLACE")].strip(), True
+    return path, False
+
+
 def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
     """Turn the agent's reply into concrete file changes (not yet written)."""
     pending: dict[str, dict] = {}
@@ -228,6 +238,7 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
         pending[rel] = {"path": rel, "old": before, "new": normalize_math(content.rstrip("\n")) + "\n",
                         "action": "rewrote" if before else "created", "sections": []}
     for path, content in SECTION_RE.findall(out):
+        path, replace = _section_mode(path)
         rel = _rel(path)
         rel = rel if rel.endswith(".md") else rel + ".md"
         if rel.startswith(pd):
@@ -238,7 +249,7 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
         entry = pending.setdefault(rel, {"path": rel, "old": before, "new": before, "action": "updated", "sections": []})
         entry["new"] = new
         entry["sections"].append({"heading": content.strip().split("\n", 1)[0].lstrip("# ").strip(), "old": old,
-                                  "action": action})
+                                  "action": action, "replace": replace, "head": content.strip().split("\n", 1)[0].strip()})
         if not before:
             entry["action"] = "created"
     rules = [r.strip() for r in RULE_RE.findall(out) if r.strip()]
@@ -444,7 +455,7 @@ async def _agent_turn(course: str, folder: str, message: str, images: list[str],
             try:
                 args = json.loads(raw) if raw else {}
                 if name == "read_note":
-                    res = _read_note_tool(args)
+                    res = _read_note_tool(args, folder)
                 elif name in ("read_project_file", "find_project_file") and not project:
                     res = "This chat has no project folder: there is no student code to read."
                 elif name == "read_project_file":
@@ -461,7 +472,7 @@ async def _agent_turn(course: str, folder: str, message: str, images: list[str],
         convo = convo + [{"role": "assistant", "content": out}, {"role": "user", "content": "TOOL RESULTS:\n" + "\n\n".join(results)}]
     # remember the gist, not the full texts (they would be re-sent on every later turn)
     _, rules, summary = plan_changes(out, folder) if out else ([], [], "")
-    edited = sorted({p for p, _ in SECTION_RE.findall(out)} | {p for p, _ in FILE_RE.findall(out)})
+    edited = sorted({_section_mode(p)[0] for p, _ in SECTION_RE.findall(out)} | {p for p, _ in FILE_RE.findall(out)})
     read = sorted({e.split("\n", 1)[0][4:].split(" (lines")[0] for e in reads})
     gist = (f"SUMMARY: {summary or 'nothing to add'}" + (f"\nEdited: {', '.join(edited)}" if edited else "")
             + (f"\nRead from the project: {', '.join(read)}" if read else "")
@@ -484,7 +495,8 @@ def _reads_block(reads: list[str]) -> str:
     return "\n\n".join(out)
 
 
-async def _review(course: str, lesson: str, changes: list[dict], request: str = "", reads: list[str] | None = None) -> dict:
+async def _review(course: str, lesson: str, changes: list[dict], request: str = "", reads: list[str] | None = None,
+                  before: dict | None = None) -> dict:
     parts = []
     for c in changes:
         if c["new"] is None:
@@ -493,7 +505,8 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
         if c["sections"]:
             for s in c["sections"]:
                 new_sec = c["new"]
-                parts.append(f"FILE notes/{c['path']} · section “{s['heading']}” ({s['action']})\nOLD:\n{s['old'] or '(new section)'}\n"
+                mark = " · marked REPLACE: the agent says the student asked to remove or rewrite lines" if s.get("replace") else ""
+                parts.append(f"FILE notes/{c['path']} · section “{s['heading']}” ({s['action']}{mark})\nOLD:\n{s['old'] or '(new section)'}\n"
                              f"NEW FILE CONTENT AROUND IT:\n{_around(new_sec, s['heading'])}")
         else:
             parts.append(f"FILE notes/{c['path']} ({c['action']})\nOLD:\n{c['old'][:20000] or '(new file)'}\nNEW:\n{c['new'][:20000]}")
@@ -501,11 +514,18 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
     files = _reads_block(reads or [])
     user = (f"LESSON:\n{lesson[:12000]}\n\n"
             + (f"WHAT THE STUDENT ASKED THIS CHANGE TO DO:\n{request[:3000]}\n\n" if request else "")
+            + (f"{_before_block(before)}\n\n" if before else "")
             + "PROJECT FILES THE NOTES AGENT READ (the student's real code, read from disk just now, with line numbers):\n"
             + (files or "(none: the agent read no project files, so any code in the change can only come from the lesson)")
             + "\n\nCHANGES:\n" + "\n\n".join(parts))
     out = await llm.complete("reviewer", system, [{"role": "user", "content": user}])
-    return parse_json(out) or {"verdict": "approve", "issues": []}
+    data = parse_json(out) or {"verdict": "approve", "issues": []}
+    # memory is written by the memory updater, which the reviewer never sees: such issues cannot be fixed here
+    issues = [i for i in data.get("issues") or [] if isinstance(i, dict) and "memory" not in str(i.get("file") or "").lower()]
+    if data.get("verdict") == "revise" and not issues:
+        data["verdict"] = "approve"
+    data["issues"] = issues
+    return data
 
 
 def _edit_blocks(out: str) -> str:
@@ -515,16 +535,96 @@ def _edit_blocks(out: str) -> str:
     return text if len(text) <= EDIT_FOR_REDO else text[:EDIT_FOR_REDO] + "\n… (cut)"
 
 
-def _redo_extra(out: str, request: str, base: str) -> str:
+def _redo_extra(out: str, request: str, base: str, before_text: str = "") -> str:
     """What every redo turn carries besides the reason: the agent's own unsaved edit and the request it must meet."""
     edit = _edit_blocks(out)
     return ((f"YOUR UNSAVED EDIT (exactly what you output last time; it was NOT saved). {base}\n{edit}\n\n" if edit else "")
-            + f"THE REQUEST YOUR EDIT MUST STILL SATISFY (do not drop it while fixing):\n{request[:3000]}")
+            + f"THE REQUEST YOUR EDIT MUST STILL SATISFY (do not drop it while fixing):\n{request[:3000]}"
+            + (f"\n\n{before_text}" if before_text else ""))
 
 
 def _shrunk(changes: list[dict]) -> list[dict]:
     return [c for c in changes if c["new"] is not None and c["action"] == "rewrote" and c["old"]
             and len(c["new"]) < 0.9 * len(c["old"])]
+
+
+LOST_MIN = 2                 # a section edit that drops at least this many existing lines…
+LOST_SHARE = 0.2             # …and at least this share of the section's lines is not saved as it is
+
+
+def _norm(line: str) -> str:
+    return re.sub(r"\s+", " ", line.strip())
+
+
+def _content_lines(section: str) -> list[str]:
+    """The lines of a section below its heading that carry text (not blank, not table rules or lone markers)."""
+    return [l for l in section.split("\n")[1:] if _norm(l) and not set(_norm(l)) <= set("-*|:> ")]
+
+
+def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]]:
+    """Sections of a change whose existing lines are missing from the new file: [(section entry, lost lines)].
+    A section the agent marked REPLACE is skipped unless include_replace."""
+    if c.get("new") is None or not c.get("sections"):
+        return []
+    have = {_norm(l) for l in c["new"].split("\n")}
+    out = []
+    for sec in c["sections"]:
+        if sec.get("replace") and not include_replace:
+            continue
+        body = _content_lines(sec.get("old") or "")
+        gone = [l for l in body if _norm(l) not in have]
+        if len(gone) >= LOST_MIN and len(gone) >= LOST_SHARE * len(body):
+            out.append((sec, gone))
+    return out
+
+
+def _merge_section(old: str, new: str) -> str:
+    """The old section with every line kept, followed by the lines the new version adds."""
+    olds = {_norm(l) for l in old.split("\n")}
+    extra = [l for l in new.split("\n")[1:] if not _norm(l) or _norm(l) not in olds]
+    extra = re.sub(r"\n{3,}", "\n\n", "\n".join(extra)).strip("\n")
+    return old.rstrip("\n") + ("\n" + extra if extra else "")
+
+
+def _section_in(text: str, head_line: str) -> str | None:
+    return next((sec for h, sec in _sections(text) if h.strip() == head_line.strip()), None)
+
+
+def _keep_lost_lines(changes: list[dict], include_replace: bool = False) -> int:
+    """Last guard before writing: a section edit never silently deletes existing lines. Each such section is
+    saved as its old text plus what the edit added. Returns how many lines were kept."""
+    kept = 0
+    for c in changes:
+        for sec, gone in _lost(c, include_replace):
+            head = sec["old"].split("\n", 1)[0]
+            new_sec = _section_in(c["new"], head)
+            if new_sec is None:
+                continue
+            c["new"], _, _ = apply_section(c["new"], _merge_section(sec["old"], new_sec))
+            sec["replace"] = False
+            kept += len(gone)
+    return kept
+
+
+def _lost_message(lossy: list[tuple[dict, dict, list[str]]]) -> str:
+    parts = []
+    for c, sec, gone in lossy:
+        parts.append(f"notes/{c['path']}, section {sec['old'].split(chr(10), 1)[0]}: your edit deletes these "
+                     f"existing lines:\n" + "\n".join(gone) + f"\nThe section as it is now:\n{sec['old']}")
+    return ("NOT SAVED: a SECTION edit replaces the whole section, and yours deletes existing lines.\n\n"
+            + "\n\n".join(parts)
+            + "\n\nOutput the section again keeping every existing line as it is, plus what you add. Only if the "
+            "student asked to remove or rewrite those lines, output it as <<<SECTION <path> REPLACE instead. "
+            "Do not repeat a RULE.")
+
+
+def _before_block(before: dict) -> str:
+    """The sections as they were before a card's update, for a correction of that update."""
+    if not before:
+        return ""
+    return ("THE SECTIONS AS THEY WERE BEFORE YOUR UPDATE (the exact text your update replaced; copy from it word "
+            "for word when the student wants something back):\n"
+            + "\n\n".join(f"notes/{k.split('#', 1)[0]}:\n{v}" for k, v in before.items()))[:EDIT_FOR_REDO]
 
 
 def _changed_on_disk(changes: list[dict]) -> set[str]:
@@ -557,8 +657,33 @@ def _conflicts(planned: list[dict], fresh: list[dict], moved: set[str]) -> list[
                  )]
 
 
-def _read_note_tool(args: dict) -> str:
-    text = note_target(args["path"].removeprefix("notes/")).read_text()
+def _resolve_note(path: str, folder: str) -> str | None:
+    """The note the agent means: its path as given, else inside the course folder, else the only note with that
+    file name. None when there is no such note."""
+    rel = _rel(str(path or ""))
+    rel = rel if rel.endswith(".md") else rel + ".md"
+    tries = [rel] + ([f"{folder.rstrip('/')}/{rel}"] if folder and not rel.startswith(folder.rstrip("/") + "/") else [])
+    for t in tries:
+        try:
+            if note_target(t).is_file():
+                return t
+        except ValueError:
+            continue
+    name = rel.rsplit("/", 1)[-1].lower()
+    same = [n["path"] for n in notes_tree() if n["path"].rsplit("/", 1)[-1].lower() == name]
+    inside = [x for x in same if folder and x.startswith(folder.rstrip("/") + "/")]
+    pick = inside or same
+    return pick[0] if len(pick) == 1 else None
+
+
+def _read_note_tool(args: dict, folder: str = "") -> str:
+    rel = _resolve_note(args.get("path", ""), folder)
+    if not rel:
+        files = _folder_files(folder)
+        return (f"No note '{args.get('path')}'. Give the path inside the notes folder, e.g. "
+                f"\"{files[0] if files else 'Course/Note.md'}\". Notes in this course folder:\n"
+                + ("\n".join(files[:60]) or "(none)"))
+    text = note_target(rel).read_text()
     want = (args.get("heading") or "").strip().lstrip("#").strip().lower()
     if want:
         for h, sec in _sections(text):
@@ -592,6 +717,13 @@ def _outline_and_relevant(body: str, message: str) -> str:
     The agent can still read any section in full with read_note."""
     words = {w for w in re.findall(r"[a-zA-Z]{4,}", message.lower())}
     outline = "\n".join(h for h, _ in _sections(body))
+    picked, used = [], 0
+    for h, sec in _sections(body):
+        # a short top-level section with no subsections (a "# Memorize" or "# Summary" list) is always given in full:
+        # the agent adds to it after almost every lesson, and a SECTION edit of it replaces all of it
+        if _heading_level(h) == 1 and not any(_heading_level(l) for l in sec.split("\n")[1:]) and len(sec) <= TOP_SECTION_MAX:
+            picked.append(sec)
+            used += len(sec)
     scored = []
     for h, sec in _sections(body):
         if _heading_level(h) <= 1 or len(sec) > SECTION_BUDGET:
@@ -599,14 +731,14 @@ def _outline_and_relevant(body: str, message: str) -> str:
         score = len(words & set(re.findall(r"[a-zA-Z]{4,}", sec.lower())))
         if score:
             scored.append((score, h, sec))
-    picked, used = [], 0
     for score, h, sec in sorted(scored, key=lambda x: -x[0]):
         if used + len(sec) > SECTION_BUDGET or any(sec in p for p in picked):
             continue
         picked.append(sec)
         used += len(sec)
     return (f"(long note, {len(body)} characters: here is its outline and the sections most related to this lesson. "
-            f"Use SECTION edits; read_note gives you the full text if you need it.)\nOUTLINE:\n{outline}\n\n"
+            f"A SECTION edit replaces the whole section: before editing a section that is not shown here in full, "
+            f"read it with read_note {{\"path\": ..., \"heading\": ...}}.)\nOUTLINE:\n{outline}\n\n"
             + "\n\n".join(picked))
 
 
@@ -618,14 +750,17 @@ def _around(text: str, heading: str) -> str:
 
 
 async def _process(cid: str, card: dict, course: str, folder: str, message: str, images: list[str],
-                   context_files: list[str], lesson: str, request: str = "", project: dict | None = None):
+                   context_files: list[str], lesson: str, request: str = "", project: dict | None = None,
+                   before: dict | None = None):
     """`request` is what the student asked for (or "record this lesson"): every redo turn must still meet it, and
     the reviewer checks it. `project` is the chat's Codex project folder, readable by the agent."""
     settings = load_settings()
     request = request or "Record in the notes what this lesson taught (see NEW LESSON)."
-    out, reads = await _agent_turn(course, folder, message, images, context_files, project)
+    before_text = _before_block(before or {})
+    out, reads = await _agent_turn(course, folder, message, images, context_files, project, before_text)
     changes, rules, summary = plan_changes(out, folder)
     src = out  # the reply `changes` was planned from
+    replace_ok = True  # REPLACE edits may delete lines, unless the reviewer still flags lost content at the end
     shrunk = _shrunk(changes)
     if shrunk:
         # a full rewrite that makes an existing note shorter probably dropped content: never save it as is
@@ -636,16 +771,30 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             + "; ".join(f"notes/{c['path']} ({len(c['old'])} → {len(c['new'])} characters)" for c in shrunk)
             + ". Keep every existing line. Use SECTION edits for what changed, and output your edits again. Do not repeat a RULE.",
             [], [c["path"] for c in shrunk], project,
-            _redo_extra(out, request, "Keep its new content, but as SECTION edits that keep every existing line:"))
+            _redo_extra(out, request, "Keep its new content, but as SECTION edits that keep every existing line:", before_text))
         reads += more
         changes, rules2, summary2 = plan_changes(out, folder)
         src = out
         rules, summary = rules + rules2, summary2 or summary
         changes = [c for c in changes if c not in _shrunk(changes)]  # still shrinking: drop it rather than lose text
+    lossy = [(c, sec, gone) for c in changes for sec, gone in _lost(c)]
+    if lossy:
+        # a section edit that deletes existing lines without saying so (REPLACE) is sent back once with those lines
+        card.update(status="fixing")
+        _save_card(cid, card)
+        out, more = await _agent_turn(
+            course, folder, _lost_message(lossy), [], sorted({c["path"] for c, _, _ in lossy}), project,
+            _redo_extra(out, request, "Keep what it adds:", before_text))
+        reads += more
+        changes2, rules2, summary2 = plan_changes(out, folder)
+        changes2 = [c for c in changes2 if c not in _shrunk(changes2)]
+        if changes2:
+            changes, src, summary = changes2, out, summary2 or summary
+        rules += rules2
     if changes and settings.get("review_notes", True):
         card.update(status="reviewing")
         _save_card(cid, card)
-        verdict = await _review(course, lesson, changes, request, reads)
+        verdict = await _review(course, lesson, changes, request, reads, before)
         issues = [i for i in verdict.get("issues") or [] if isinstance(i, dict)]
         card["review"] = {"verdict": verdict.get("verdict"), "issues": issues}
         if verdict.get("verdict") == "revise" and issues:
@@ -656,7 +805,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 course, folder, "NOTES REVIEWER: your last edit was NOT saved yet. Fix these points in it (output the full "
                 "corrected edits again; do not repeat a RULE):\n" + fb, [], [c["path"] for c in changes], project,
                 _redo_extra(out, request, "Correct this edit; do not start again from the note on disk, which does not "
-                            "have it:"))
+                            "have it:", before_text))
             reads += more
             changes2, rules2, summary2 = plan_changes(out, folder)
             if changes2:
@@ -664,11 +813,13 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 # check the corrected edit once more: the fix must not undo what the student asked for
                 card.update(status="reviewing")
                 _save_card(cid, card)
-                again = await _review(course, lesson, changes, request, reads)
+                again = await _review(course, lesson, changes, request, reads, before)
                 left = [i for i in again.get("issues") or [] if isinstance(i, dict)]
                 card["review"]["after_fix"] = {"verdict": again.get("verdict"), "issues": left}
                 if again.get("verdict") == "revise" and left:
                     summary = f"{summary} (The notes reviewer still flags: {str(left[0].get('fix') or '')[:240]})"
+                if any(i.get("type") == "lost_content" for i in left):
+                    replace_ok = False
             rules += rules2
     moved = _changed_on_disk(changes)
     if moved:
@@ -683,13 +834,19 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 + ", ".join(f"notes/{p}" for p in conflict) + ". Their current content is below. Keep the "
                 "student's edits and output your edits for these files again, based on the current content. Do not repeat a RULE.",
                 [], conflict, project,
-                _redo_extra(src, request, "Re-apply what it adds on top of the student's current content (their edits win):"))
+                _redo_extra(src, request, "Re-apply what it adds on top of the student's current content (their edits win):",
+                            before_text))
             redo, rules2, summary2 = plan_changes(out, folder)  # planned and written without a pause: nothing can change in between
             redo = [c for c in redo if c not in _shrunk(redo)]
             rules, summary = rules + rules2, summary2 or summary
             done = {c["path"] for c in redo}
             fresh = [c for c in _replan(src, folder) if c["path"] not in done and c["path"] not in conflict] + redo
         changes = fresh
+    # last guard: existing lines are never deleted silently (a REPLACE the reviewer still calls lost content neither)
+    kept = _keep_lost_lines(changes, include_replace=not replace_ok)
+    if kept:
+        summary = f"{summary or 'Updated notes'} (kept {kept} existing line(s) the edit would have deleted)"
+    undo = card.get("undo") or {}
     written = []
     for c in sorted(changes, key=lambda c: c["new"] is None):  # write the new name before removing the old one
         if c["new"] is None:
@@ -701,9 +858,18 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 pass
             continue
         write_note(c["path"], c["new"])
+        for sec in c["sections"]:
+            head = sec.get("head") or (sec["old"] or "").split("\n", 1)[0] or None
+            after = _section_in(c["new"], head) if head else None
+            if head and after is not None and len(after) + len(sec["old"] or "") <= UNDO_MAX:
+                # first text wins: Undo goes back to before the first update of this card, even after corrections
+                prev = undo.get(f"{c['path']}#{head}")
+                undo[f"{c['path']}#{head}"] = {"before": prev["before"] if prev else sec["old"], "after": after}
         written.append({"path": c["path"], "action": c["action"], **({"from": c["renamed_from"]} if c.get("renamed_from") else {}),
                         "sections": [{"heading": s["heading"], "action": s["action"]} for s in c["sections"]]})
     rules = _save_rules(course, rules)
+    if undo:
+        card["undo"] = undo
     card.update(status="done" if written else "nothing", files=written, summary=summary or ("Updated notes" if written else "Nothing new to add"),
                 rules=card.get("rules", []) + rules, finished=time.time())
     _save_card(cid, card)
@@ -750,10 +916,67 @@ async def after_answer(cid: str, user_msg: dict, asst: dict):
             pass
 
 
+def undo_changes(undo: dict) -> tuple[dict[str, str], list[str]]:
+    """The notes with every section of a card put back as it was before the card's update. A section changed since
+    (by the student or a later update) is left alone. Returns ({path: new text}, skipped "path · heading")."""
+    texts: dict[str, str] = {}
+    skipped = []
+    for key, rec in undo.items():
+        path, head = key.split("#", 1)
+        try:
+            p = note_target(path)
+        except ValueError:
+            continue
+        text = texts.get(path) if path in texts else (p.read_text() if p.exists() else None)
+        if text is None:
+            skipped.append(f"{path} · {head.lstrip('# ')}")
+            continue
+        now = _section_in(text, head)
+        if now is None or now.strip("\n") != rec["after"].strip("\n"):
+            skipped.append(f"{path} · {head.lstrip('# ')}")
+            continue
+        if rec["before"]:
+            text, _, _ = apply_section(text, rec["before"])
+        else:  # the update added this section: remove it
+            lines = text.split("\n")
+            i = next(k for k, l in enumerate(lines) if l.strip() == head.strip())
+            n = len(now.strip("\n").split("\n"))
+            text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines[:i] + lines[i + n:])).rstrip("\n") + "\n"
+        texts[path] = text
+    return texts, skipped
+
+
+@router.post("/api/chats/{cid}/notes/{card_id}/undo")
+async def notes_undo(cid: str, card_id: str):
+    """Put the sections a notes update changed back as they were before it."""
+    card = next((c for c in load_cards(cid) if c["id"] == card_id), None)
+    if not card:
+        raise HTTPException(404, "That notes update was not found.")
+    if card["status"] in ("working", "reviewing", "fixing"):
+        raise HTTPException(409, "The Notes agent is still working on this. One moment.")
+    if not card.get("undo"):
+        raise HTTPException(400, "This update has nothing to undo.")
+    lock = _locks.setdefault(card["course"], asyncio.Lock())
+    async with lock:
+        texts, skipped = undo_changes(card["undo"])
+        for path, text in texts.items():
+            write_note(path, text)
+    card["undo"] = {k: v for k, v in card["undo"].items()
+                    if f"{k.split('#', 1)[0]} · {k.split('#', 1)[1].lstrip('# ')}" in skipped}
+    card.update(status="undone" if not card["undo"] else card["status"],
+                summary=("Undone: the notes are back as they were before this update." if not skipped else
+                         "Partly undone. Changed since, so left as is: " + ", ".join(skipped)))
+    _save_card(cid, card)
+    if texts:
+        broadcast({"type": "notes", "paths": list(texts), "chat": cid})
+    return card
+
+
 @router.post("/api/chats/{cid}/notes/{card_id}/feedback")
 async def notes_feedback(cid: str, card_id: str, body: dict = Body(...)):
     """The student corrects a notes update: the agent fixes the note and may save a lasting rule."""
     text = (body.get("text") or "").strip()
+    remember = bool(body.get("remember"))
     if not text:
         raise HTTPException(400, "Write what should change.")
     card = next((c for c in load_cards(cid) if c["id"] == card_id), None)
@@ -772,18 +995,34 @@ async def notes_feedback(cid: str, card_id: str, body: dict = Body(...)):
             async with lock:
                 files = [f["path"] for f in card.get("files") or []]
                 message = (f"STUDENT FEEDBACK on your notes update ({', '.join(files) or 'nothing was saved'}): {text}\n"
-                           "Apply it to the notes now. Save a RULE only if this message itself states a new lasting "
-                           "preference for all of this course's notes that is not already in the Notes style rules in memory.")
+                           "Apply it to the notes now. "
+                           + ("The student also asked to save this to memory; that is done separately, so write no RULE."
+                              if remember else
+                              "Save a RULE only if this message itself states a new lasting preference for all of this "
+                              "course's notes that is not already in the Notes style rules in memory."))
                 try:
                     project = project_of(load_meta(cid), _assistant_at(cid, card.get("msg_ts")))
                 except Exception:
                     project = None
+                before = {k: v["before"] for k, v in (card.get("undo") or {}).items() if v.get("before")}
                 await _process(cid, card, course, folder, message, [], files, f"STUDENT FEEDBACK ON THE NOTES: {text}",
-                               text, project)
+                               text, project, before)
         except Exception as e:
             card.update(status="error", summary=str(e)[:300])
             _save_card(cid, card)
     _spawn(run())
+    if remember:
+        from .chat import remember as save_to_memory
+
+        async def mem():
+            res = await save_to_memory(cid, text, f"(The student is correcting the Notes agent's update of the course "
+                                                  f"notes: {card.get('summary') or ''})")
+            card["memory"] = res["message"]  # the same dict the Notes agent saves, so neither save loses the other's
+            try:
+                _save_card(cid, card)
+            except ChatGone:
+                pass
+        _spawn(mem())
     return card
 
 

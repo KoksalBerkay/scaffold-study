@@ -780,6 +780,8 @@ a.btn { text-decoration: none; }
 .notes-corrections li { display: flex; align-items: center; gap: 5px; }
 .notes-feedback { display: flex; gap: 6px; }
 .notes-feedback input { flex: 1; }
+.notes-feedback .notes-remember { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--muted); }
+.notes-feedback .notes-remember input { flex: none; }
 
 
 /* ============ Composer ============ */

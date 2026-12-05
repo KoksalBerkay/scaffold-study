@@ -3,6 +3,7 @@ import {
   ArrowUp, ArrowDown, Paperclip, X, ShieldCheck, ShieldAlert, ChevronDown, Loader2, Check, Image as ImageIcon,
   FileText, BookOpen, ClipboardPaste, CalendarCheck, Sparkles, Search, Library, FolderOpen, Square,
   CornerDownRight, Clock3, Layers, Terminal, NotebookPen, MessageSquareReply,
+  Undo2,
 } from 'lucide-react'
 import { api, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
@@ -263,24 +264,32 @@ function NotesCard({ card, chatId, onUpdate }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const [remember, setRemember] = useState(false)
   const busy = NOTE_STATUS[card.status]
   const fixes = card.review?.verdict === 'revise' ? card.review.issues?.length || 0 : 0
   const send = async () => {
     if (!text.trim()) return
     setSending(true)
     try {
-      const c = await api(`/api/chats/${chatId}/notes/${card.id}/feedback`, { method: 'POST', body: { text } })
-      onUpdate(c); setText(''); setOpen(false)
+      const c = await api(`/api/chats/${chatId}/notes/${card.id}/feedback`, { method: 'POST', body: { text, remember } })
+      onUpdate(c); setText(''); setOpen(false); setRemember(false)
     } catch (e) { toast({ kind: 'error', text: e.message }) }
     setSending(false)
   }
+  const undo = async () => {
+    setSending(true)
+    try { onUpdate(await api(`/api/chats/${chatId}/notes/${card.id}/undo`, { method: 'POST' })) } catch (e) { toast({ kind: 'error', text: e.message }) }
+    setSending(false)
+  }
+  const canUndo = !busy && card.undo && Object.keys(card.undo).length > 0
   return (
     <div className={`notes-card ${card.status}`}>
       <div className="notes-card-head">
         {busy ? <Loader2 size={14} className="spin" /> : <NotebookPen size={14} />}
-        <span className="notes-card-title">{busy || (card.status === 'done' ? 'Notes updated' : card.status === 'nothing' ? 'No new notes needed' : 'Notes failed')}</span>
+        <span className="notes-card-title">{busy || (card.status === 'done' ? 'Notes updated' : card.status === 'nothing' ? 'No new notes needed' : card.status === 'undone' ? 'Notes update undone' : 'Notes failed')}</span>
         {fixes > 0 && !busy && <span className="tiny muted">· reviewer fixed {fixes}</span>}
-        {!busy && <button className="link small push-right" onClick={() => setOpen(!open)}><MessageSquareReply size={13} /> {card.status === 'nothing' ? 'Take notes anyway' : 'Correct'}</button>}
+        {canUndo && <button className="link small push-right" onClick={undo} disabled={sending} title="Put the changed sections back as they were before this update"><Undo2 size={13} /> Undo</button>}
+        {!busy && <button className={`link small ${canUndo ? '' : 'push-right'}`} onClick={() => setOpen(!open)}><MessageSquareReply size={13} /> {card.status === 'nothing' ? 'Take notes anyway' : 'Correct'}</button>}
       </div>
       {!busy && card.summary && card.status !== 'nothing' && <div className="notes-summary">{card.summary}</div>}
       {card.files?.length > 0 && (
@@ -297,10 +306,14 @@ function NotesCard({ card, chatId, onUpdate }) {
         <ul className="notes-corrections">{card.corrections.map((c, i) => <li key={i}><CornerDownRight size={11} /> {c.text}</li>)}</ul>
       )}
       {card.rules?.length > 0 && <div className="tiny muted">Saved for this course: {card.rules.join(' · ')}</div>}
+      {card.memory && <div className="tiny muted">Memory: {card.memory}</div>}
       {open && (
         <div className="notes-feedback">
           <input autoFocus value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send() }}
             placeholder={card.status === 'nothing' ? 'What should go in the notes?' : 'e.g. put the derivation before the example'} />
+          <label className="tiny notes-remember" title="Also save this as a lasting rule in your memory, so the Tutor and the Notes agent follow it from now on">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Save to memory
+          </label>
           <button className="btn small primary" onClick={send} disabled={!text.trim() || sending}>{sending ? <Loader2 size={13} className="spin" /> : 'Send'}</button>
         </div>
       )}
@@ -311,6 +324,7 @@ function NotesCard({ card, chatId, onUpdate }) {
 const COMMANDS = [
   { name: 'compact', hint: '', desc: 'Summarize this chat now, so answers stay fast and focused' },
   { name: 'notes', hint: '<what to write>', desc: "Ask this course's Notes agent, e.g. /notes add a summary of eigenvalues" },
+  { name: 'remember', hint: '<rule>', desc: 'Save a lasting rule to memory, e.g. /remember never remove existing notes unless I ask' },
   { name: 'review', hint: 'on | off', desc: 'Turn the Reviewer on or off' },
   { name: 'stop', hint: '', desc: 'Stop the current answer' },
 ]
