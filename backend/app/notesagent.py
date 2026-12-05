@@ -31,8 +31,11 @@ MAX_FILE_CHARS = 12_000      # notes up to this size are given in full; longer o
 SECTION_BUDGET = 10_000      # characters of relevant sections given from a long note
 UNDO_MAX = 40_000            # sections larger than this (old + new) are not kept for Undo
 TOP_SECTION_MAX = 6_000      # a short top-level section (e.g. "# Memorize") of a long note is always given in full
-SECTION_RE = re.compile(r"<<<SECTION\s+(.+?)\s*\n(.*?)(?:\nSECTION>>>|(?=\n<<<(?:SECTION|FILE|RULE))|\Z)", re.S)
-FILE_RE = re.compile(r"<<<FILE\s+(.+?)\s*\n(.*?)(?:\nFILE>>>|(?=\n<<<(?:SECTION|FILE|RULE))|\Z)", re.S)
+# an edit block ends at its closing line (models sometimes write SECTION>> or SECTION>>>>), the next block, or the
+# SUMMARY line, so none of these markers can end up inside a note
+_BLOCK_END = r"(?:\n[ \t]*{0}[ \t]*>{{2,}}[ \t]*(?=\n|\Z)|(?=\n[ \t]*<<<(?:SECTION|FILE|RULE|RENAME))|(?=\nSUMMARY:)|\Z)"
+SECTION_RE = re.compile(r"<<<SECTION\s+(.+?)\s*\n(.*?)" + _BLOCK_END.format("SECTION"), re.S)
+FILE_RE = re.compile(r"<<<FILE\s+(.+?)\s*\n(.*?)" + _BLOCK_END.format("FILE"), re.S)
 RULE_RE = re.compile(r"<<<RULE\s+(.*?)\s*RULE>>>", re.S)
 RENAME_RE = re.compile(r"<<<RENAME\s+(.+?)\s*->\s*(.+?)\s*RENAME>>>", re.S)
 SUMMARY_RE = re.compile(r"^SUMMARY:\s*(.+)$", re.M)
@@ -228,9 +231,25 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
         pending[b] = {"path": b, "old": old_b, "new": old_b or text, "action": "renamed", "sections": [], "renamed_from": a}
         pending.pop(a, None)
         pending.setdefault("__deletes__", {"deletes": []})["deletes"].append(a)
-    for path, content in FILE_RE.findall(out):
+    def target(path: str) -> str:
+        """The note an edit is for: the path as given if that note exists, else the existing note it names (in the
+        course folder, or the only note with that file name), else a new note inside the course folder."""
         rel = _rel(path)
         rel = rel if rel.endswith(".md") else rel + ".md"
+        if rel in pending or rel.startswith(pd):
+            return rel
+        try:
+            if note_target(rel).exists():
+                return rel
+        except ValueError:
+            return rel  # outside the notes folder: note_target raises again below
+        found = _resolve_note(rel, folder)
+        if found:
+            return found
+        return f"{folder.rstrip('/')}/{rel}" if folder and "/" not in rel else rel
+
+    for path, content in FILE_RE.findall(out):
+        rel = target(path)
         if rel.startswith(pd):
             continue
         note_target(rel)  # raises on paths outside the notes folder
@@ -239,8 +258,7 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
                         "action": "rewrote" if before else "created", "sections": []}
     for path, content in SECTION_RE.findall(out):
         path, replace = _section_mode(path)
-        rel = _rel(path)
-        rel = rel if rel.endswith(".md") else rel + ".md"
+        rel = target(path)
         if rel.startswith(pd):
             continue
         note_target(rel)
@@ -548,8 +566,7 @@ def _shrunk(changes: list[dict]) -> list[dict]:
             and len(c["new"]) < 0.9 * len(c["old"])]
 
 
-LOST_MIN = 2                 # a section edit that drops at least this many existing lines…
-LOST_SHARE = 0.2             # …and at least this share of the section's lines is not saved as it is
+LOST_MIN = 1                 # a section edit that drops even one existing line (in a section of any size) is caught
 
 
 def _norm(line: str) -> str:
@@ -566,14 +583,18 @@ def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]
     A section the agent marked REPLACE is skipped unless include_replace."""
     if c.get("new") is None or not c.get("sections"):
         return []
-    have = {_norm(l) for l in c["new"].split("\n")}
+    # compare with the sections this edit wrote, not the whole note: a line that also appears in another part of
+    # the note (a repeated formula, a duplicated section) is still lost from this one
+    written = [_section_in(c["new"], s.get("head") or (s.get("old") or "").split("\n", 1)[0]) for s in c["sections"]]
+    have = {_norm(l) for w in written if w for l in w.split("\n")}
+    # a line only re-written in the app's math style ($…$) is not lost
     out = []
     for sec in c["sections"]:
         if sec.get("replace") and not include_replace:
             continue
         body = _content_lines(sec.get("old") or "")
-        gone = [l for l in body if _norm(l) not in have]
-        if len(gone) >= LOST_MIN and len(gone) >= LOST_SHARE * len(body):
+        gone = [l for l in body if _norm(l) not in have and _norm(normalize_math(l)) not in have]
+        if len(gone) >= LOST_MIN:
             out.append((sec, gone))
     return out
 
