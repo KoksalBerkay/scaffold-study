@@ -327,6 +327,8 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
             "activity": activity, "seconds": round(time.time() - t0), "via": "codex",
             "compacted": any(a["kind"] == "compact" for a in activity), "plan_link": planner or None,
             "usage": llm.usage_summary(usage)}
+    if steps:
+        asst["source"] = reviewer_material(steps, info, t0)[:chat.SOURCE_KEEP]  # for the Notes reviewer
     touched = tutor_files(steps, info.get("cwd"))
     if touched["edited"] or touched["read"]:
         asst["tutor_files"] = touched  # the Notes agent reads these from the project when it writes about this answer

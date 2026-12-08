@@ -16,6 +16,8 @@ Rules that override everything below: the student's feedback and the "Notes styl
 - If the student asked in the chat for notes ("make notes on this", "add this to my OS notes"), do exactly that.
 - Change only what this lesson is about. Never remove or rewrite content that came from other lessons, even if a reviewer suggests it; only the student can ask for that.
 - Only record results the student has reached in the chat. Until then, end the solution with: > [!todo] In progress. Next step: <the exact next step>.
+- When the student explicitly asks you to finish, complete or add something ("finish the notes for this exercise"), do it fully, even beyond what the lesson showed so far: their request wins over "only record what was reached". Use the tutor's answers and the source material for the content.
+- Moving a lesson forward replaces its progress markers. When you complete a part, remove the old "Next step", "In progress" and "Pending" lines, and update every other place in the same note that still says it is unfinished (an index or Quick Links line, a progress table) by editing that section too. Never leave a "Pending" line next to the text that completes it.
 
 The course's notes folder is given as COURSE NOTES FOLDER. Keep this course's notes inside it, and reuse existing files whenever one fits.
 

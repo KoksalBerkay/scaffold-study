@@ -43,6 +43,7 @@ TOOL_ROUNDS = 4              # model calls per agent turn (tool calls in between
 PROJECT_MAX_BYTES = 512_000  # project files larger than this are not read
 PROJECT_LINES = 200          # lines given per read_project_file call when no range is asked (at most 400)
 PROJECT_CHARS = 16_000       # characters per read_project_file result
+SOURCE_FOR_REVIEW = 12_000   # characters of the tutor's source material (exam text, command output) given to the Notes reviewer
 READS_FOR_REVIEW = 12_000    # characters of the agent's project reads passed on to the Notes reviewer
 EDIT_FOR_REDO = 24_000       # characters of the agent's unsaved edit carried into a redo turn
 SKIP_DIRS = {"node_modules", "build", "dist", "out", "target", "bin", "obj", "__pycache__", "venv", "env"}
@@ -514,7 +515,7 @@ def _reads_block(reads: list[str]) -> str:
 
 
 async def _review(course: str, lesson: str, changes: list[dict], request: str = "", reads: list[str] | None = None,
-                  before: dict | None = None) -> dict:
+                  before: dict | None = None, source: str = "") -> dict:
     parts = []
     for c in changes:
         if c["new"] is None:
@@ -535,6 +536,8 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
             + (f"{_before_block(before)}\n\n" if before else "")
             + "PROJECT FILES THE NOTES AGENT READ (the student's real code, read from disk just now, with line numbers):\n"
             + (files or "(none: the agent read no project files, so any code in the change can only come from the lesson)")
+            + (f"\n\nSOURCE MATERIAL THE TUTOR USED (course files, exam papers and command output it read for this "
+               f"answer; text here counts as the real source):\n{source[:SOURCE_FOR_REVIEW]}" if source.strip() else "")
             + "\n\nCHANGES:\n" + "\n\n".join(parts))
     out = await llm.complete("reviewer", system, [{"role": "user", "content": user}])
     data = parse_json(out) or {"verdict": "approve", "issues": []}
@@ -578,6 +581,15 @@ def _content_lines(section: str) -> list[str]:
     return [l for l in section.split("\n")[1:] if _norm(l) and not set(_norm(l)) <= set("-*|:> ")]
 
 
+# progress markers the agent is told to replace when it moves a lesson forward: they are not content to keep
+_STALE_RE = re.compile(
+    r"^[\s>*_]*(?:\[!todo\][^\n]*in progress|next (?:exact )?step\b|\**final answer\**:?\s*\*?pending\b)", re.I)
+
+
+def _is_stale_status(line: str) -> bool:
+    return bool(_STALE_RE.search(line.strip()))
+
+
 def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]]:
     """Sections of a change whose existing lines are missing from the new file: [(section entry, lost lines)].
     A section the agent marked REPLACE is skipped unless include_replace."""
@@ -592,7 +604,7 @@ def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]
     for sec in c["sections"]:
         if sec.get("replace") and not include_replace:
             continue
-        body = _content_lines(sec.get("old") or "")
+        body = [l for l in _content_lines(sec.get("old") or "") if not _is_stale_status(l)]
         gone = [l for l in body if _norm(l) not in have and _norm(normalize_math(l)) not in have]
         if len(gone) >= LOST_MIN:
             out.append((sec, gone))
@@ -778,10 +790,14 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
     settings = load_settings()
     request = request or "Record in the notes what this lesson taught (see NEW LESSON)."
     before_text = _before_block(before or {})
+    try:
+        source = (_assistant_at(cid, card.get("msg_ts")) or {}).get("source") or ""
+    except Exception:
+        source = ""
     out, reads = await _agent_turn(course, folder, message, images, context_files, project, before_text)
     changes, rules, summary = plan_changes(out, folder)
     src = out  # the reply `changes` was planned from
-    replace_ok = True  # REPLACE edits may delete lines, unless the reviewer still flags lost content at the end
+    replace_ok = True  # REPLACE edits may delete lines, unless the reviewer flagged lost content
     shrunk = _shrunk(changes)
     if shrunk:
         # a full rewrite that makes an existing note shorter probably dropped content: never save it as is
@@ -815,7 +831,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
     if changes and settings.get("review_notes", True):
         card.update(status="reviewing")
         _save_card(cid, card)
-        verdict = await _review(course, lesson, changes, request, reads, before)
+        verdict = await _review(course, lesson, changes, request, reads, before, source)
         issues = [i for i in verdict.get("issues") or [] if isinstance(i, dict)]
         card["review"] = {"verdict": verdict.get("verdict"), "issues": issues}
         if verdict.get("verdict") == "revise" and issues:
@@ -830,16 +846,11 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             reads += more
             changes2, rules2, summary2 = plan_changes(out, folder)
             if changes2:
+                # one review round only: a second one rarely settled anything and doubled the waiting time.
+                # The corrected edit is saved; if the reviewer had flagged lost content, no REPLACE may delete lines.
                 changes, summary, src = changes2, summary2 or summary, out
-                # check the corrected edit once more: the fix must not undo what the student asked for
-                card.update(status="reviewing")
-                _save_card(cid, card)
-                again = await _review(course, lesson, changes, request, reads, before)
-                left = [i for i in again.get("issues") or [] if isinstance(i, dict)]
-                card["review"]["after_fix"] = {"verdict": again.get("verdict"), "issues": left}
-                if again.get("verdict") == "revise" and left:
-                    summary = f"{summary} (The notes reviewer still flags: {str(left[0].get('fix') or '')[:240]})"
-                if any(i.get("type") == "lost_content" for i in left):
+                card["review"]["fixed"] = True
+                if any(i.get("type") == "lost_content" for i in issues):
                     replace_ok = False
             rules += rules2
     moved = _changed_on_disk(changes)

@@ -649,6 +649,7 @@ def parse_json(text: str) -> dict | None:
 
 # ---------------- the main loop ----------------
 
+SOURCE_KEEP = 12_000  # characters of source material kept on an answer for the Notes reviewer
 TOOL_LABEL = {"search_materials": "Searching your materials for", "read_material": "Reading", "view_page": "Looking at",
               "read_note": "Opening note", "read_chat_summary": "Checking an earlier chat"}
 ISSUE_LABEL = {"correctness": "Correctness", "completeness": "Missing step", "gave_answer": "Gave the answer away",
@@ -894,6 +895,8 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     asst = {"role": "assistant", "content": final, "ts": time.time(), "review": review, "tools": tool_log,
             "activity": activity, "seconds": round(time.time() - t0), "compacted": bool(cinfo.get("compacted")),
             "usage": llm.usage_summary(usage)}
+    if material_used.strip():
+        asst["source"] = material_used[:SOURCE_KEEP]  # the Notes reviewer checks notes against what the Tutor really read
     append_message(cid, asst)
     meta = load_meta(cid)
     meta["context"] = {"used": cinfo.get("chars", 0) + len(final), "window": COMPACT_CHARS, "unit": "chars",
