@@ -165,42 +165,74 @@ def _heading_level(line: str) -> int:
     return len(m.group(1)) if m else 0
 
 
-def apply_section(text: str, section: str) -> tuple[str, str, str]:
-    """Replace the section that starts with the same heading line, or append it. Returns (new_text, old, action)."""
-    section = section.strip("\n")
-    head = section.split("\n", 1)[0].strip()
-    level = _heading_level(head)
-    lines = text.split("\n")
-    in_code = False
-    start = None
+def _heading_positions(lines: list[str]) -> list[int]:
+    """Indexes of the heading lines outside code blocks."""
+    out, in_code = [], False
     for i, line in enumerate(lines):
         if line.strip().startswith("```"):
             in_code = not in_code
-        if not in_code and level and line.strip() == head:
-            start = i
-            break
-    if start is None:
-        new = text.rstrip("\n") + "\n\n" + section + "\n"
-        return new, "", "added"
-    end = len(lines)
+        if not in_code and _heading_level(line):
+            out.append(i)
+    return out
+
+
+def _section_end(lines: list[str], start: int, level: int) -> int:
     in_code = False
     for j in range(start + 1, len(lines)):
         if lines[j].strip().startswith("```"):
             in_code = not in_code
         if not in_code and 0 < _heading_level(lines[j]) <= level:
-            end = j
-            break
+            return j
+    return len(lines)
+
+
+def _heading_text(line: str) -> str:
+    return re.sub(r"\s+", " ", line.strip().lstrip("#").strip()).lower()
+
+
+def apply_section(text: str, section: str, after: str = "") -> tuple[str, str, str]:
+    """Replace the section that starts with the same heading line. A heading that exists only at another level
+    (###### X written as ### X) is the same section and keeps the note's own heading line. A section that is not
+    in the note yet goes right after the section `after` names, else at the end. Returns (new_text, old, action)."""
+    section = section.strip("\n")
+    head = section.split("\n", 1)[0].strip()
+    level = _heading_level(head)
+    lines = text.split("\n")
+    heads = _heading_positions(lines)
+    start = next((i for i in heads if level and lines[i].strip() == head), None)
+    if start is None and level:
+        same = [i for i in heads if _heading_text(lines[i]) == _heading_text(head)]
+        if len(same) == 1:  # one section with that title: it is the one meant, whatever its level
+            start = same[0]
+            level = _heading_level(lines[start])
+            section = lines[start].strip() + ("\n" + section.split("\n", 1)[1] if "\n" in section else "")
+    if start is None:
+        anchor = next((i for i in heads if after and lines[i].strip() == after.strip()), None)
+        if anchor is not None:
+            at = _section_end(lines, anchor, _heading_level(lines[anchor]))
+            before_part = "\n".join(lines[:at]).rstrip("\n")
+            rest = "\n".join(lines[at:])
+            new = before_part + "\n\n" + section + "\n" + ("\n" + rest if rest.strip() else "")
+            return new, "", "added"
+        new = text.rstrip("\n") + "\n\n" + section + "\n"
+        return new, "", "added"
+    end = _section_end(lines, start, level)
     old = "\n".join(lines[start:end]).strip("\n")
     new_lines = lines[:start] + section.split("\n") + ([""] if end < len(lines) else []) + lines[end:]
     return "\n".join(new_lines).rstrip("\n") + "\n", old, "updated"
 
 
-def _section_mode(path: str) -> tuple[str, bool]:
-    """`notes/X.md REPLACE` marks a section edit that may delete existing lines (the student asked for it)."""
+def _section_opts(path: str) -> tuple[str, bool, str]:
+    """`notes/X.md REPLACE` marks a section edit that may delete existing lines (the student asked for it).
+    `notes/X.md AFTER ### Heading` says where a new section goes: after that section."""
+    path, _, after = path.strip().partition(" AFTER ")
     path = path.strip()
-    if path.endswith(" REPLACE"):
-        return path[: -len(" REPLACE")].strip(), True
-    return path, False
+    replace = path.endswith(" REPLACE")
+    return (path[: -len(" REPLACE")].strip() if replace else path), replace, after.strip()
+
+
+def _section_mode(path: str) -> tuple[str, bool]:
+    return _section_opts(path)[:2]
 
 
 def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
@@ -258,17 +290,18 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
         pending[rel] = {"path": rel, "old": before, "new": normalize_math(content.rstrip("\n")) + "\n",
                         "action": "rewrote" if before else "created", "sections": []}
     for path, content in SECTION_RE.findall(out):
-        path, replace = _section_mode(path)
+        path, replace, after = _section_opts(path)
         rel = target(path)
         if rel.startswith(pd):
             continue
         note_target(rel)
         before = current(rel)
-        new, old, action = apply_section(before, normalize_math(content))
+        new, old, action = apply_section(before, normalize_math(content), after)
+        head = (old or content.strip()).split("\n", 1)[0].strip()  # the note's own heading line when it differs in level
         entry = pending.setdefault(rel, {"path": rel, "old": before, "new": before, "action": "updated", "sections": []})
         entry["new"] = new
-        entry["sections"].append({"heading": content.strip().split("\n", 1)[0].lstrip("# ").strip(), "old": old,
-                                  "action": action, "replace": replace, "head": content.strip().split("\n", 1)[0].strip()})
+        entry["sections"].append({"heading": head.lstrip("# ").strip(), "old": old,
+                                  "action": action, "replace": replace, "head": head})
         if not before:
             entry["action"] = "created"
     rules = [r.strip() for r in RULE_RE.findall(out) if r.strip()]

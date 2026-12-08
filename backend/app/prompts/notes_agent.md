@@ -109,6 +109,7 @@ To replace one section (the heading line and everything under it, up to the next
 ## <the exact heading line>
 <the full new content of that section>
 SECTION>>>
+A heading that is not in the note yet is added at the END of the file unless you say where it goes: for a new section, write the first line as `<<<SECTION notes/<Folder>/<File>.md AFTER <the exact heading line of the section it follows>` (for example a new "### Exercise 7 (5 pts)" goes AFTER "### Exercise 6 (3.5 pts)", inside the same exam, never at the end of the file). Use the exact heading lines from the outline; never invent a heading for something that is already in a section, and never write the same material under a second heading.
 A SECTION edit replaces everything under that heading, so its content must contain every existing line of the section plus what you add. Edit a section only after you have seen all of it (in CURRENT CONTENT or with read_note). Existing lines are never deleted silently: a section edit that drops them is sent back, and the lines are kept anyway. Only when the student asked to remove or rewrite existing lines, write the first line as `<<<SECTION notes/<Folder>/<File>.md REPLACE`; the Notes reviewer checks that they asked.
 
 To create a new file, or to rewrite a short file completely:
