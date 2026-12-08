@@ -101,7 +101,10 @@ const PLAN_FILES = ['Quick Plan', 'Study Plan', 'Time Estimates', 'Context']
 function openInApp(target) {
   let raw = target
   try { raw = decodeURIComponent(target) } catch { /* keep as written */ }
-  const page = raw.split('#')[0].trim().replace(/\.md$/i, '').replace(/^\/+/, '')
+  let page = raw.split('#')[0].trim().replace(/:\d+(:\d+)?$/, '').replace(/\.md$/i, '')
+  if (page.startsWith('<') && page.endsWith('>')) page = page.slice(1, -1)
+  // an absolute path from the model (".../Study Plan System/Quick Plan.md"): the page is its file name
+  if (page.startsWith('/')) page = page.split('/').pop()
   const plan = PLAN_FILES.find((f) => page.toLowerCase() === f.toLowerCase() || page.toLowerCase() === `study plan/${f}`.toLowerCase())
   if (plan) {
     window.location.hash = '/plan'

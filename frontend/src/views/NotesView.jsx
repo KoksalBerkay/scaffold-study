@@ -35,6 +35,13 @@ export default function NotesView({ initial }) {
   const loadTree = () => apiRetry('/api/notes').then(setTree).catch(() => {})
   useEffect(() => { loadTree() }, [])
   useEffect(() => { if (initial) setSel(initial) }, [initial])
+  // a link from chat may name a note loosely ("Past Exams"): once the list is here, resolve it to a real note
+  useEffect(() => {
+    if (!initial || !tree || sel !== initial || tree.notes.some((n) => n.path === initial)) return
+    const n = findNote(initial)
+    if (n) setSel(n.path)
+    else { toast({ kind: 'error', text: `There is no note called "${initial.replace(/\.md$/i, '')}".` }); setSel('') }
+  }, [initial, tree]) // eslint-disable-line
   useEffect(() => {
     // show the open note in the list: open its folders, then scroll to it
     if (!sel || !tree) return
