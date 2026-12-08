@@ -95,13 +95,30 @@ function tagify(src) {
   ))).join('')
 }
 
+const PLAN_FILES = ['Quick Plan', 'Study Plan', 'Time Estimates', 'Context']
+
+/** Default for links to a note or plan page where the host gave no handler (e.g. chat): stay inside the app. */
+function openInApp(target) {
+  let raw = target
+  try { raw = decodeURIComponent(target) } catch { /* keep as written */ }
+  const page = raw.split('#')[0].trim().replace(/\.md$/i, '').replace(/^\/+/, '')
+  const plan = PLAN_FILES.find((f) => page.toLowerCase() === f.toLowerCase() || page.toLowerCase() === `study plan/${f}`.toLowerCase())
+  if (plan) {
+    window.location.hash = '/plan'
+    window.__planTab = plan // read by the plan view when it mounts
+    window.dispatchEvent(new CustomEvent('scaffold:plantab', { detail: plan }))
+  } else if (page) {
+    window.location.hash = `/notes/${encodeURIComponent(`${page}.md`)}`
+  }
+}
+
 export default function Markdown({ source, onToggle, onWikiLink, onLink, taskAction, lineOffset = 0, className = '' }) {
   const lines = (source || '').split('\n')
   const components = {
     a({ href = '', children, node, ...rest }) {
       if (href.startsWith('wiki:')) {
         return (
-          <a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); onWikiLink?.(decodeURIComponent(href.slice(5))) }}>
+          <a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); const t = decodeURIComponent(href.slice(5)); onWikiLink ? onWikiLink(t) : openInApp(t) }}>
             {children}
           </a>
         )
@@ -113,6 +130,10 @@ export default function Markdown({ source, onToggle, onWikiLink, onLink, taskAct
       // links inside the notes (another note, a heading): the notes view opens them itself
       if (onLink && !/^[a-z][\w+.-]*:/i.test(href)) {
         return <a href="#" onClick={(e) => { e.preventDefault(); onLink(href) }}>{children}</a>
+      }
+      // no scheme and no handler (chat messages): a link to a note or plan page opens inside the app, not in the browser
+      if (!/^[a-z][\w+.-]*:/i.test(href) && !href.startsWith('//')) {
+        return <a href="#" onClick={(e) => { e.preventDefault(); if (href.startsWith('#')) return; openInApp(href) }}>{children}</a>
       }
       return <a href={href} target="_blank" rel="noreferrer" {...rest}>{children}</a>
     },

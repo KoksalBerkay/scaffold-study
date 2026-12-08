@@ -242,6 +242,12 @@ export default function PlanView({ onStudy }) {
     }
   }
   const hasPlanRef = useRef(false)
+  useEffect(() => {
+    const pick = (e) => { if (TABS.some((t) => t.id === e.detail)) { setTab(e.detail); window.__planTab = null } }
+    if (window.__planTab) pick({ detail: window.__planTab })
+    window.addEventListener('scaffold:plantab', pick)
+    return () => window.removeEventListener('scaffold:plantab', pick)
+  }, [])
   // stop following the planner job when this page closes (it keeps running on the server)
   const aborter = useRef(null)
   useEffect(() => { const ac = new AbortController(); aborter.current = ac; return () => ac.abort() }, [])
