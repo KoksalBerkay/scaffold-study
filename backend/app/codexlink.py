@@ -229,6 +229,26 @@ def clean_user_text(text: str) -> str:
     return IDE_REQUEST.sub("", text).strip()
 
 
+_stopped: dict[str, float] = {}  # thread id -> when Scaffold killed its own Codex run (the turn stays "inProgress" in Codex's DB)
+
+
+def _mtime(info: dict) -> float:
+    try:
+        return Path(info.get("rollout_path") or "").stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _exec_running(tid: str) -> bool:
+    """True if a `codex exec`/`codex queue` process for this thread is alive on this machine."""
+    import subprocess
+    try:
+        out = subprocess.run(["pgrep", "-f", tid], capture_output=True, text=True, timeout=5).stdout.split()
+    except Exception:
+        return True
+    return any(p != str(os.getpid()) for p in out)
+
+
 def busy(tid: str) -> bool:
     """True if a turn is running in this thread right now (for example in the Codex app)."""
     info = thread_info(tid)
@@ -237,10 +257,30 @@ def busy(tid: str) -> bool:
         return False
     ids = _history_ids(info)
     with con:
-        r = con.execute(f"select status, started_at from thread_turns where thread_id in ({','.join('?' * len(ids))}) "
+        r = con.execute(f"select status, started_at, first_user_item_id, thread_id from thread_turns where thread_id in ({','.join('?' * len(ids))}) "
                         "order by started_at desc limit 1", ids).fetchone()
     import time
-    return bool(r and r["status"] == "inProgress" and (r["started_at"] or 0) > time.time() - 3 * 3600)
+    if not (r and r["status"] == "inProgress" and (r["started_at"] or 0) > time.time() - 3 * 3600):
+        return False
+    if (r["started_at"] or 0) <= _stopped.get(tid, 0):
+        return False  # Scaffold stopped this run itself; Codex never marked the turn finished
+    # a turn Scaffold itself started (its message carries the Scaffold mark) with no `codex exec` process left running
+    # it was killed (Stop, a restart) and will never be marked finished
+    try:
+        with con:
+            it = con.execute("select item_json from thread_items where thread_id = ? and item_id = ?",
+                             (r["thread_id"], r["first_user_item_id"])).fetchone()
+        mine = bool(it and SCAFFOLD_MARK in _item_text(it["item_json"])[:200])
+    except Exception:
+        mine = False
+    if mine and time.time() - _mtime(info) > 30 and not _exec_running(tid):
+        return False
+    try:  # a live turn keeps writing to its rollout file; a long-silent one was killed (e.g. before a restart)
+        if time.time() - Path(info.get("rollout_path") or "").stat().st_mtime > 600:
+            return False
+    except OSError:
+        pass
+    return True
 
 
 def history(tid: str) -> list[dict]:
@@ -567,10 +607,12 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
                     yield ("event", {"kind": "warning", "text": msg[:200]})
     except asyncio.TimeoutError:
         proc.kill()
+        _stopped[info["id"]] = time.time()
         raise LLMError("Codex took longer than 45 minutes and was stopped.")
     except (asyncio.CancelledError, GeneratorExit):
         if proc.returncode is None:
             proc.kill()
+            _stopped[info["id"]] = time.time()
         raise
     finally:
         if pending is not None and not pending.done():
