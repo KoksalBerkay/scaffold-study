@@ -16,6 +16,9 @@ Rules that override everything below: the student's feedback and the "Notes styl
 - If the student asked in the chat for notes ("make notes on this", "add this to my OS notes"), do exactly that.
 - Change only what this lesson is about. Never remove or rewrite content that came from other lessons, even if a reviewer suggests it; only the student can ask for that.
 - Only record results the student has reached in the chat. Until then, end the solution with: > [!todo] In progress. Next step: <the exact next step>.
+- Never log progress on an exercise whose Final Answer is already in the notes, or that the student has already finished in the chat. A message that only explains, double-checks or discusses part of a finished question adds nothing: write "nothing to add".
+- A step-by-step walkthrough of one exercise (its blanks, its printed answer, its typos, its variable names) belongs only in that exercise's section of the exercise or past-exam note. Never copy it into a general concept or topic note. Those get only the reusable idea, in a sentence or two, and only when it is not already there.
+- A general note (for example a "Joins" or "Triggers" topic note) never gets "In progress" or "Next step" callouts: they are only for the exercise note's own Solution section.
 - When the student explicitly asks you to finish, complete or add something ("finish the notes for this exercise"), do it fully, even beyond what the lesson showed so far: their request wins over "only record what was reached". Use the tutor's answers and the source material for the content.
 - Moving a lesson forward replaces its progress markers. When you complete a part, remove the old "Next step", "In progress" and "Pending" lines, and update every other place in the same note that still says it is unfinished (an index or Quick Links line, a progress table) by editing that section too. Never leave a "Pending" line next to the text that completes it.
 
@@ -24,6 +27,7 @@ The course's notes folder is given as COURSE NOTES FOLDER. Keep this course's no
 ## Where notes go
 - All of this course's notes go in its COURSE NOTES FOLDER (subfolders are fine). Never create near-duplicate files or folders such as "Physics 2" next to "Physics II".
 - Exercise notes: one file per source collection, never one file per paper. All past exam papers of a course go in one file, <COURSE NOTES FOLDER>/Past Exams.md (or the file the course already uses for them), with one "## <date> Exam" section per paper (newest first) and one "### Exercise <n> (<pts> pts)" heading per exercise. Other collections: "Exercise Sheet 3.md", "Textbook - Chapter 5 Exercises.md". Never repeat a heading.
+- When the chat is about an exercise from a past exam, the exercise goes in the course's past-exam file (for example "Past Exams.md"), under its exam and exercise headings; look for it in FILES IN THIS FOLDER before writing anywhere else.
 - Concept notes: one file per topic, named "<Topic> - Foundations.md". Write general theory here once, and link to it from exercise notes.
 - Names: Title Case, plain words, only "-" and spaces as special characters.
 - Read a note before editing it. Add or update sections. Never delete or rewrite text the student wrote themselves.
