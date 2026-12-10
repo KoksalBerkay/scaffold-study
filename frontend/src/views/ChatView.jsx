@@ -693,7 +693,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
 
   const send = async (t = text, a = atts, mode = 'queue') => {
     const body = (t || '').trim()
-    const cmd = body.match(/^\/(\w+)(?:\s+([\s\S]*))?$/)
+    const cmd = body.replace(/^\/note(?=\s|$)/i, '/notes').match(/^\/(\w+)(?:\s+([\s\S]*))?$/)
     if (cmd && COMMANDS.some((c) => c.name === cmd[1].toLowerCase()) && a.length === 0) return runCommand(cmd[1].toLowerCase(), cmd[2] || '')
     if ((!body && a.length === 0) || a.some((x) => x.uploading)) return
     followBottom()
