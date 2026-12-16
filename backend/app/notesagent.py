@@ -33,11 +33,14 @@ UNDO_MAX = 40_000            # sections larger than this (old + new) are not kep
 TOP_SECTION_MAX = 6_000      # a short top-level section (e.g. "# Memorize") of a long note is always given in full
 # an edit block ends at its closing line (models sometimes write SECTION>> or SECTION>>>>), the next block, or the
 # SUMMARY line, so none of these markers can end up inside a note
-_BLOCK_END = r"(?:\n[ \t]*{0}[ \t]*>{{2,}}[ \t]*(?=\n|\Z)|(?=\n[ \t]*<<<(?:SECTION|FILE|RULE|RENAME))|(?=\nSUMMARY:)|\Z)"
+_BLOCK_END = r"(?:\n[ \t]*{0}[ \t]*>{{2,}}[ \t]*(?=\n|\Z)|(?=\n[ \t]*<<<(?:SECTION|FILE|RULE|RENAME|DELETE|MOVE))|(?=\nSUMMARY:)|\Z)"
 SECTION_RE = re.compile(r"<<<SECTION\s+(.+?)\s*\n(.*?)" + _BLOCK_END.format("SECTION"), re.S)
 FILE_RE = re.compile(r"<<<FILE\s+(.+?)\s*\n(.*?)" + _BLOCK_END.format("FILE"), re.S)
 RULE_RE = re.compile(r"<<<RULE\s+(.*?)\s*RULE>>>", re.S)
 RENAME_RE = re.compile(r"<<<RENAME\s+(.+?)\s*->\s*(.+?)\s*RENAME>>>", re.S)
+DELETE_RE = re.compile(r"<<<DELETE[ \t]+(.+?)[ \t]*\n[ \t]*(.+?)[ \t]*\n[ \t]*DELETE[ \t]*>{2,}")
+MOVE_RE = re.compile(r"<<<MOVE[ \t]+(.+?)[ \t]*\n[ \t]*(.+?)[ \t]*\n[ \t]*AFTER[ \t]+(.+?)[ \t]*\n[ \t]*MOVE[ \t]*>{2,}")
+EXCERPT_RE = re.compile(r"^----- excerpt\b.*-----[ \t]*(?:\n|\Z)", re.M)
 SUMMARY_RE = re.compile(r"^SUMMARY:\s*(.+)$", re.M)
 TOOL_ROUNDS = 4              # model calls per agent turn (tool calls in between)
 PROJECT_MAX_BYTES = 512_000  # project files larger than this are not read
@@ -222,6 +225,62 @@ def apply_section(text: str, section: str, after: str = "") -> tuple[str, str, s
     return "\n".join(new_lines).rstrip("\n") + "\n", old, "updated"
 
 
+def _split_siblings(section: str) -> list[str]:
+    """A SECTION block cut at every heading of its own level or higher. apply_section replaces only the section the
+    first heading names, so anything after such a heading would otherwise be inserted as a second copy of it."""
+    lines = section.strip("\n").split("\n")
+    level = _heading_level(lines[0].strip())
+    if not level:
+        return [section]
+    cuts = [0] + [i for i in _heading_positions(lines) if i and _heading_level(lines[i]) <= level] + [len(lines)]
+    parts = ["\n".join(lines[a:b]).strip("\n") for a, b in zip(cuts, cuts[1:])]
+    out: list[str] = []
+    for part in parts:  # a heading written twice in a row is one section
+        if out and "\n" not in out[-1] and _heading_text(out[-1]) == _heading_text(part.split("\n", 1)[0]):
+            out[-1] = part
+        else:
+            out.append(part)
+    return out
+
+
+def _find_section(text: str, ref: str) -> tuple[int, int] | None:
+    """Line range of the section `ref` names: a heading line, with parents when the heading is not unique
+    ("# Theory > ## Lab Session 3"). None when there is no such section or more than one."""
+    want = [w.strip() for w in re.split(r"\s+>\s+(?=#)", ref.strip())]
+    lines = text.split("\n")
+    stack: list[str] = []
+    found = []
+    for i in _heading_positions(lines):
+        level = _heading_level(lines[i])
+        stack = [h for h in stack if _heading_level(h) < level] + [lines[i].strip()]
+        if stack[-len(want):] == want:
+            found.append((i, _section_end(lines, i, level)))
+    return found[0] if len(found) == 1 else None
+
+
+def delete_section(text: str, ref: str) -> str | None:
+    span = _find_section(text, ref)
+    if span is None:
+        return None
+    lines = text.split("\n")
+    out = "\n".join(lines[:span[0]] + lines[span[1]:])
+    return out.rstrip("\n") + "\n"
+
+
+def move_section(text: str, ref: str, after: str) -> str | None:
+    span, dest = _find_section(text, ref), _find_section(text, after)
+    if span is None or dest is None or span[0] <= dest[0] < span[1]:
+        return None
+    lines = text.split("\n")
+    block = "\n".join(lines[span[0]:span[1]]).strip("\n").split("\n") + [""]
+    at = dest[1]
+    if at >= span[1]:
+        at -= span[1] - span[0]
+    rest = lines[:span[0]] + lines[span[1]:]
+    head = "\n".join(rest[:at]).rstrip("\n").split("\n") + [""]
+    return "\n".join(head + block + rest[at:]).rstrip("\n") + "\n"
+
+
 def _section_opts(path: str) -> tuple[str, bool, str]:
     """`notes/X.md REPLACE` marks a section edit that may delete existing lines (the student asked for it).
     `notes/X.md AFTER ### Heading` says where a new section goes: after that section."""
@@ -235,8 +294,9 @@ def _section_mode(path: str) -> tuple[str, bool]:
     return _section_opts(path)[:2]
 
 
-def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
-    """Turn the agent's reply into concrete file changes (not yet written)."""
+def plan_changes(out: str, folder: str, restructure: bool = False) -> tuple[list[dict], list[str], str]:
+    """Turn the agent's reply into concrete file changes (not yet written). MOVE and DELETE are applied only with
+    `restructure`, which is on when the message comes from the student (feedback or /notes), never for a lesson."""
     pending: dict[str, dict] = {}
     pd = plan_dir() + "/"
 
@@ -289,21 +349,45 @@ def plan_changes(out: str, folder: str) -> tuple[list[dict], list[str], str]:
         before = current(rel)
         pending[rel] = {"path": rel, "old": before, "new": normalize_math(content.rstrip("\n")) + "\n",
                         "action": "rewrote" if before else "created", "sections": []}
+    if restructure:
+        ops = [(p, ref, None) for p, ref in DELETE_RE.findall(out)] + list(MOVE_RE.findall(out))
+        for path, ref, dest in ops:
+            rel = target(path)
+            if rel.startswith(pd):
+                continue
+            note_target(rel)
+            before = current(rel)
+            new = move_section(before, ref, dest) if dest else delete_section(before, ref)
+            if new is None or new == before:
+                continue
+            entry = pending.setdefault(rel, {"path": rel, "old": before, "new": before, "action": "updated", "sections": []})
+            entry["new"] = new
+            entry.setdefault("ops", []).append({"heading": ref.split(" > ")[-1].lstrip("# ").strip(), "ref": ref,
+                                                "action": "moved" if dest else "deleted", "after": dest or ""})
     for path, content in SECTION_RE.findall(out):
         path, replace, after = _section_opts(path)
         rel = target(path)
         if rel.startswith(pd):
             continue
         note_target(rel)
-        before = current(rel)
-        new, old, action = apply_section(before, normalize_math(content), after)
-        head = (old or content.strip()).split("\n", 1)[0].strip()  # the note's own heading line when it differs in level
-        entry = pending.setdefault(rel, {"path": rel, "old": before, "new": before, "action": "updated", "sections": []})
-        entry["new"] = new
-        entry["sections"].append({"heading": head.lstrip("# ").strip(), "old": old,
-                                  "action": action, "replace": replace, "head": head})
-        if not before:
-            entry["action"] = "created"
+        first = current(rel)
+        existing = {_heading_text(h) for h, _ in _sections(first)}
+        for n, part in enumerate(_split_siblings(normalize_math(EXCERPT_RE.sub("", content)))):
+            # a block edits the section it names; another section of the note pasted after it is left where it is
+            if n and _heading_text(part.split("\n", 1)[0]) in existing:
+                continue
+            before = current(rel)
+            new, old, action = apply_section(before, part, after)
+            head = (old or part.strip()).split("\n", 1)[0].strip()  # the note's own heading line when it differs in level
+            after = head  # a further new section from the same block follows this one
+            if new.rstrip("\n") == before.rstrip("\n"):
+                continue
+            entry = pending.setdefault(rel, {"path": rel, "old": before, "new": before, "action": "updated", "sections": []})
+            entry["new"] = new
+            entry["sections"].append({"heading": head.lstrip("# ").strip(), "old": old,
+                                      "action": action, "replace": replace, "head": head})
+            if not before:
+                entry["action"] = "created"
     rules = [r.strip() for r in RULE_RE.findall(out) if r.strip()]
     m = SUMMARY_RE.findall(out)
     summary = m[-1].strip() if m else ""
@@ -524,7 +608,8 @@ async def _agent_turn(course: str, folder: str, message: str, images: list[str],
         convo = convo + [{"role": "assistant", "content": out}, {"role": "user", "content": "TOOL RESULTS:\n" + "\n\n".join(results)}]
     # remember the gist, not the full texts (they would be re-sent on every later turn)
     _, rules, summary = plan_changes(out, folder) if out else ([], [], "")
-    edited = sorted({_section_mode(p)[0] for p, _ in SECTION_RE.findall(out)} | {p for p, _ in FILE_RE.findall(out)})
+    edited = sorted({_section_mode(p)[0] for p, _ in SECTION_RE.findall(out)} | {p for p, _ in FILE_RE.findall(out)}
+                    | {m[0] for m in DELETE_RE.findall(out) + MOVE_RE.findall(out)})
     read = sorted({e.split("\n", 1)[0][4:].split(" (lines")[0] for e in reads})
     gist = (f"SUMMARY: {summary or 'nothing to add'}" + (f"\nEdited: {', '.join(edited)}" if edited else "")
             + (f"\nRead from the project: {', '.join(read)}" if read else "")
@@ -553,6 +638,15 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
     for c in changes:
         if c["new"] is None:
             parts.append(f"FILE notes/{c['path']} is removed because it was renamed (its content moved to the new name).")
+            continue
+        for op in c.get("ops") or []:
+            if op["action"] == "moved":
+                parts.append(f"FILE notes/{c['path']} · section “{op['ref']}” is MOVED, text unchanged, to after “{op['after']}”")
+            else:
+                a, b = _find_section(c["old"], op["ref"]) or (0, 0)
+                gone = "\n".join(c["old"].split("\n")[a:b])
+                parts.append(f"FILE notes/{c['path']} · section “{op['ref']}” is DELETED. Its text was:\n{gone[:8000]}")
+        if c.get("ops") and not c["sections"]:
             continue
         if c["sections"]:
             for s in c["sections"]:
@@ -584,7 +678,7 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
 
 def _edit_blocks(out: str) -> str:
     """The edit blocks of a reply (SECTION, FILE, RENAME), as written, without tool lines or the SUMMARY."""
-    found = sorted([(m.start(), m.group(0).strip()) for rx in (SECTION_RE, FILE_RE, RENAME_RE) for m in rx.finditer(out)])
+    found = sorted([(m.start(), m.group(0).strip()) for rx in (SECTION_RE, FILE_RE, RENAME_RE, DELETE_RE, MOVE_RE) for m in rx.finditer(out)])
     text = "\n\n".join(b for _, b in found)
     return text if len(text) <= EDIT_FOR_REDO else text[:EDIT_FOR_REDO] + "\n… (cut)"
 
@@ -709,9 +803,9 @@ def _changed_on_disk(changes: list[dict]) -> set[str]:
     return out
 
 
-def _replan(out: str, folder: str) -> list[dict]:
+def _replan(out: str, folder: str, restructure: bool = False) -> list[dict]:
     """The same reply applied to the notes as they are now (section edits land in the current text)."""
-    changes, _, _ = plan_changes(out, folder)
+    changes, _, _ = plan_changes(out, folder, restructure)
     return [c for c in changes if c not in _shrunk(changes)]
 
 
@@ -805,7 +899,20 @@ def _outline_and_relevant(body: str, message: str) -> str:
     return (f"(long note, {len(body)} characters: here is its outline and the sections most related to this lesson. "
             f"A SECTION edit replaces the whole section: before editing a section that is not shown here in full, "
             f"read it with read_note {{\"path\": ..., \"heading\": ...}}.)\nOUTLINE:\n{outline}\n\n"
-            + "\n\n".join(picked))
+            + "\n\n".join(f"----- excerpt {n}, from under {_parents(body, sec)} (not connected to the excerpt before it) -----\n{sec}"
+                          for n, sec in enumerate(picked, 1)))
+
+
+def _parents(body: str, sec: str) -> str:
+    """The headings a section sits under, e.g. “# Lab Sessions”."""
+    stack: list[str] = []
+    for h, s in _sections(body):
+        level = _heading_level(h)
+        stack = [x for x in stack if _heading_level(x) < level]
+        if s == sec:
+            break
+        stack.append(h.strip())
+    return "“" + " > ".join(stack) + "”" if stack else "the top of the note"
 
 
 def _around(text: str, heading: str) -> str:
@@ -823,12 +930,13 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
     settings = load_settings()
     request = request or "Record in the notes what this lesson taught (see NEW LESSON)."
     before_text = _before_block(before or {})
+    restructure = message.startswith(("STUDENT FEEDBACK", "STUDENT REQUEST"))
     try:
         source = (_assistant_at(cid, card.get("msg_ts")) or {}).get("source") or ""
     except Exception:
         source = ""
     out, reads = await _agent_turn(course, folder, message, images, context_files, project, before_text)
-    changes, rules, summary = plan_changes(out, folder)
+    changes, rules, summary = plan_changes(out, folder, restructure)
     src = out  # the reply `changes` was planned from
     replace_ok = True  # REPLACE edits may delete lines, unless the reviewer flagged lost content
     shrunk = _shrunk(changes)
@@ -843,7 +951,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             [], [c["path"] for c in shrunk], project,
             _redo_extra(out, request, "Keep its new content, but as SECTION edits that keep every existing line:", before_text))
         reads += more
-        changes, rules2, summary2 = plan_changes(out, folder)
+        changes, rules2, summary2 = plan_changes(out, folder, restructure)
         src = out
         rules, summary = rules + rules2, summary2 or summary
         changes = [c for c in changes if c not in _shrunk(changes)]  # still shrinking: drop it rather than lose text
@@ -856,7 +964,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             course, folder, _lost_message(lossy), [], sorted({c["path"] for c, _, _ in lossy}), project,
             _redo_extra(out, request, "Keep what it adds:", before_text))
         reads += more
-        changes2, rules2, summary2 = plan_changes(out, folder)
+        changes2, rules2, summary2 = plan_changes(out, folder, restructure)
         changes2 = [c for c in changes2 if c not in _shrunk(changes2)]
         if changes2:
             changes, src, summary = changes2, out, summary2 or summary
@@ -877,7 +985,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 _redo_extra(out, request, "Correct this edit; do not start again from the note on disk, which does not "
                             "have it:", before_text))
             reads += more
-            changes2, rules2, summary2 = plan_changes(out, folder)
+            changes2, rules2, summary2 = plan_changes(out, folder, restructure)
             if changes2:
                 # one review round only: a second one rarely settled anything and doubled the waiting time.
                 # The corrected edit is saved; if the reviewer had flagged lost content, no REPLACE may delete lines.
@@ -885,11 +993,13 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 card["review"]["fixed"] = True
                 if any(i.get("type") == "lost_content" for i in issues):
                     replace_ok = False
+                    restructure = False  # nor may a section the reviewer wants kept be moved or deleted
+                    changes = _replan(out, folder)
             rules += rules2
     moved = _changed_on_disk(changes)
     if moved:
         # the student edited a note while the agent was working: never write the old text back over their edit
-        fresh = _replan(src, folder)
+        fresh = _replan(src, folder, restructure)
         conflict = _conflicts(changes, fresh, moved)
         if conflict:
             card.update(status="fixing")
@@ -901,11 +1011,11 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 [], conflict, project,
                 _redo_extra(src, request, "Re-apply what it adds on top of the student's current content (their edits win):",
                             before_text))
-            redo, rules2, summary2 = plan_changes(out, folder)  # planned and written without a pause: nothing can change in between
+            redo, rules2, summary2 = plan_changes(out, folder, restructure)  # planned and written without a pause: nothing can change in between
             redo = [c for c in redo if c not in _shrunk(redo)]
             rules, summary = rules + rules2, summary2 or summary
             done = {c["path"] for c in redo}
-            fresh = [c for c in _replan(src, folder) if c["path"] not in done and c["path"] not in conflict] + redo
+            fresh = [c for c in _replan(src, folder, restructure) if c["path"] not in done and c["path"] not in conflict] + redo
         changes = fresh
     # last guard: existing lines are never deleted silently (a REPLACE the reviewer still calls lost content neither)
     kept = _keep_lost_lines(changes, include_replace=not replace_ok)
@@ -923,7 +1033,12 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 pass
             continue
         write_note(c["path"], c["new"])
-        for sec in c["sections"]:
+        whole = f"{c['path']}#"
+        if c.get("ops") or whole in undo:
+            mine = {k: undo.pop(k) for k in [k for k in undo if k.split("#", 1)[0] == c["path"]]}
+            first = mine[whole]["before"] if whole in mine else undo_changes(mine)[0].get(c["path"], c["old"])
+            undo[whole] = {"before": first, "after": normalize_math(c["new"])}
+        for sec in [] if whole in undo else c["sections"]:
             head = sec.get("head") or (sec["old"] or "").split("\n", 1)[0] or None
             after = _section_in(c["new"], head) if head else None
             if head and after is not None and len(after) + len(sec["old"] or "") <= UNDO_MAX:
@@ -931,7 +1046,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
                 prev = undo.get(f"{c['path']}#{head}")
                 undo[f"{c['path']}#{head}"] = {"before": prev["before"] if prev else sec["old"], "after": after}
         written.append({"path": c["path"], "action": c["action"], **({"from": c["renamed_from"]} if c.get("renamed_from") else {}),
-                        "sections": [{"heading": s["heading"], "action": s["action"]} for s in c["sections"]]})
+                        "sections": [{"heading": s["heading"], "action": s["action"]} for s in (c.get("ops") or []) + c["sections"]]})
     rules = _save_rules(course, rules)
     if undo:
         card["undo"] = undo
@@ -995,6 +1110,12 @@ def undo_changes(undo: dict) -> tuple[dict[str, str], list[str]]:
         text = texts.get(path) if path in texts else (p.read_text() if p.exists() else None)
         if text is None:
             skipped.append(f"{path} · {head.lstrip('# ')}")
+            continue
+        if not head:  # the whole note: the update moved or deleted a section
+            if text == rec["after"]:
+                texts[path] = rec["before"]
+            else:
+                skipped.append(f"{path} · ")
             continue
         now = _section_in(text, head)
         if now is None or now.strip("\n") != rec["after"].strip("\n"):

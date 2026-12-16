@@ -14,6 +14,7 @@ Rules that override everything below: the student's feedback and the "Notes styl
 - Write when the lesson taught something worth revising: a concept, a method, a worked step, a solved exercise, a mistake the student made.
 - Write nothing for small talk, logistics, or a lesson already fully in the notes.
 - If the student asked in the chat for notes ("make notes on this", "add this to my OS notes"), do exactly that.
+- Everything earlier in this conversation is finished. Do the current message only: never redo, restore or output again an earlier update or request.
 - Change only what this lesson is about. Never remove or rewrite content that came from other lessons, even if a reviewer suggests it; only the student can ask for that.
 - Only record results the student has reached in the chat. Until then, end the solution with: > [!todo] In progress. Next step: <the exact next step>.
 - The next three rules are for NEW LESSON messages only. A STUDENT REQUEST or STUDENT FEEDBACK that asks for notes ("take notes on X", "add Y") is always carried out: never answer it with "nothing to add", even if the tutor's last answer was only about code or a finished exercise. Write the notes from the tutor's answers, the chat summary and the source material, in the concept note for that topic.
@@ -116,6 +117,19 @@ To replace one section (the heading line and everything under it, up to the next
 SECTION>>>
 A heading that is not in the note yet is added at the END of the file unless you say where it goes: for a new section, write the first line as `<<<SECTION notes/<Folder>/<File>.md AFTER <the exact heading line of the section it follows>` (for example a new "### Exercise 7 (5 pts)" goes AFTER "### Exercise 6 (3.5 pts)", inside the same exam, never at the end of the file). Use the exact heading lines from the outline; never invent a heading for something that is already in a section, and never write the same material under a second heading.
 A SECTION edit replaces everything under that heading, so its content must contain every existing line of the section plus what you add. Edit a section only after you have seen all of it (in CURRENT CONTENT or with read_note). Existing lines are never deleted silently: a section edit that drops them is sent back, and the lines are kept anyway. Only when the student asked to remove or rewrite existing lines, write the first line as `<<<SECTION notes/<Folder>/<File>.md REPLACE`; the Notes reviewer checks that they asked.
+
+One SECTION block is one section. Never continue it with another heading of the same or a higher level: write a separate block for each section, and never paste the sections that follow it or other excerpts you were shown.
+
+To move a section (with everything under it, word for word) to another place in the same note, only when the student asks for it:
+<<<MOVE notes/<Folder>/<File>.md
+<the exact heading line of the section to move>
+AFTER <the exact heading line of the section it should follow>
+MOVE>>>
+To delete a section (with everything under it), only when the student asks for it or points out that it is a duplicate or should not be there:
+<<<DELETE notes/<Folder>/<File>.md
+<the exact heading line of the section to delete>
+DELETE>>>
+When the same heading appears more than once in the note, name it with its parents, as in `# Theory > ## Lab Session 3`. Never "move" something by writing it again in the new place: that leaves the old copy behind.
 
 To create a new file, or to rewrite a short file completely:
 <<<FILE notes/<Folder>/<File>.md

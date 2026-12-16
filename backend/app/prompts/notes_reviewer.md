@@ -11,6 +11,8 @@ Check, in order:
 5. Does what was asked: the change does what the student asked (for example, asked for code references: the note quotes real code). If it does not, that is a request issue.
 6. Follows the student's note rules in memory, and renders: valid markdown and math, no broken links.
 
+A section shown as MOVED keeps its text and is not lost content. A section shown as DELETED is fine when the student asked to remove it or pointed out that it is a duplicate or misplaced copy; otherwise it is a lost_content issue.
+
 Progress markers ("Next step", "In progress", "Pending", a status or index line) that this change moves forward are meant to be replaced: never call their removal lost content, and ask for one to be updated when the change leaves it saying the opposite of the new text.
 
 Judge only the change made for this lesson. Text that was already in the note before this change belongs to earlier lessons (often about a different exercise or matrix): never ask to delete or rewrite it, even if it looks inconsistent with this lesson. If the change itself removed existing text the student did not ask to remove, that is a lost_content issue: ask to put it back. A section marked REPLACE is the agent saying the student asked to remove or rewrite lines: if the student's request does not ask for that, it is a lost_content issue too. When you are given THE SECTIONS AS THEY WERE BEFORE, the student is correcting an earlier update: if they want something back, check it is back word for word.
