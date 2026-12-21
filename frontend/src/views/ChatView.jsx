@@ -3,12 +3,15 @@ import {
   ArrowUp, ArrowDown, Paperclip, X, ShieldCheck, ShieldAlert, ChevronDown, Loader2, Check, Image as ImageIcon,
   FileText, BookOpen, ClipboardPaste, CalendarCheck, Sparkles, Search, Library, FolderOpen, Square,
   CornerDownRight, Clock3, Layers, Terminal, NotebookPen, MessageSquareReply,
-  Undo2, Copy, Pencil, RotateCcw,
+  Undo2, Copy, Pencil, RotateCcw, PanelRight,
 } from 'lucide-react'
 import { api, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
 import { FolderPicker, Modal, Pitch, useToast } from '../components/ui'
 import ModelPicker from '../components/ModelPicker'
+import ExerciseWorkspace from '../components/ExerciseWorkspace'
+import CodexStatus from '../components/CodexStatus'
+import { hasContent, newerWorkspace, panelOpen, uncovered } from '../workspace'
 
 const STAGES = [
   { id: 'context', label: 'Reading your materials' },
@@ -29,6 +32,7 @@ function ReviewBadge({ review }) {
   const [open, setOpen] = useState(false)
   if (!review) return null
   if (!review.enabled) return <div className="review-badge off">Not reviewed</div>
+  if (review.skipped) return <div className="review-badge off" title="You only asked to continue and this reply has no new content to check. Turn this off in Settings → Folders → Tutor behaviour.">Routine step · review skipped</div>
   const fixes = review.rounds.filter((r) => r.verdict === 'revise').reduce((n, r) => n + (r.issues?.length || 0), 0)
   const ok = review.final !== 'best_effort'
   // the reviewer could not run or its reply could not be read: the answer was shown without (a full) review
@@ -303,6 +307,36 @@ const MessageItem = memo(function MessageItem({ m, cards, chatId, planner, divid
   )
 })
 
+const WIDE = '(min-width: 1200px)' // the workspace sits beside the chat; below this it opens over it (styles.css)
+
+/** This chat's exercise workspace: its data (always the newest copy) and whether the panel is open. */
+function useWorkspace(chatId) {
+  const [ws, setWs] = useState(null)
+  const [choice, setChoice] = useState(null) // what the student chose in this chat
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches)
+  const [preference, setPreference] = useState(() => { try { return localStorage.getItem('scaffold-workspace') } catch (e) { return null } })
+  const take = useCallback((next) => setWs((cur) => newerWorkspace(cur, next)), [])
+  useEffect(() => {
+    const mq = window.matchMedia(WIDE)
+    const on = () => { setWide(mq.matches); if (!mq.matches) setChoice(null) } // never cover the chat after a resize
+    mq.addEventListener('change', on)
+    return () => mq.removeEventListener('change', on)
+  }, [])
+  useEffect(() => {
+    const h = (e) => { if (e.detail === chatId) api(`/api/chats/${chatId}/workspace`).then(take).catch(() => {}) }
+    window.addEventListener('scaffold:workspace', h)
+    return () => window.removeEventListener('scaffold:workspace', h)
+  }, [chatId, take])
+  const setOpen = useCallback((on) => {
+    setChoice(on)
+    if (!window.matchMedia(WIDE).matches) return // the overlay is a momentary view, not a preference
+    setPreference(on ? '1' : '0')
+    try { localStorage.setItem('scaffold-workspace', on ? '1' : '0') } catch (e) { /* private mode */ }
+  }, [])
+  const close = useCallback(() => setOpen(false), [setOpen])
+  return { ws, take, open: panelOpen({ choice, wide, preference, content: hasContent(ws) }), setOpen, close }
+}
+
 const NO_CARDS = []
 const NEAR_BOTTOM = 48 // px from the bottom that still counts as "at the bottom"
 
@@ -512,6 +546,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   const fileRef = useRef(null)
   const sentFirst = useRef(false)
 
+  const { ws, take: takeWorkspace, open: wsOpen, setOpen: setWsOpen, close: closeWs } = useWorkspace(chatId)
   const [missing, setMissing] = useState(false)
   const [failed, setFailed] = useState(null)
   const load = useCallback(async () => {
@@ -522,6 +557,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
       setQueue(c.queue || [])
       setCards(c.notes || [])
       setCtx(c.context || null)
+      takeWorkspace(c.workspace)
       setMissing(false)
       return c
     } catch (e) {
@@ -802,8 +838,10 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   const empty = messages.length === 0 && !busy && chat?.kind !== 'planner'
   const needFolder = chat?.kind === 'planner' && settings && !settings.materials_path
   const tutor = settings?.roles?.tutor
+  const showWs = !!chat && chat.kind !== 'planner' && wsOpen
 
   return (
+    <div className="chat-layout">
     <div className={`chat ${drag ? 'dragging' : ''}`}
       onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false) }}
@@ -815,6 +853,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
           {chat?.badge && <span className={`chat-badge ${/on$/.test(chat.badge) ? 'on' : ''}`}>Test run · {chat.badge}</span>}
           {chat?.codex && <span className="codex-chip" title={`Linked to your Codex chat (folder: ${chat.codex.cwd}). The model here is used when Scaffold runs the chat; while the chat is open in the Codex app, the model selected there is used instead.`}><Terminal size={12} /> Codex chat</span>}
           <ContextMeter ctx={ctx} />
+          <CodexStatus />
         </div>
         {settings && chat?.kind === 'planner' && (
           <div className="chat-toggles">
@@ -829,7 +868,10 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
         )}
         {settings && chat?.kind !== 'planner' && (
           <div className="chat-toggles">
-            <button className={`toggle ${settings.review ? 'on' : ''}`} onClick={() => toggleSetting('review')} title="A second agent checks every reply before you see it">
+            <button className={`toggle ${showWs ? 'on' : ''}`} onClick={() => setWsOpen(!showWs)} aria-expanded={showWs} title="The exercise, your solution so far, the next action and practice questions">
+              <PanelRight size={14} /> Workspace
+            </button>
+            <button className={`toggle ${settings.review ? 'on' : ''}`} onClick={() => toggleSetting('review')} title="A second agent checks tutor replies. Routine steps can skip review in Settings.">
               <ShieldCheck size={14} /> Review {settings.review ? 'on' : 'off'}
             </button>
             <button className={`toggle ${settings.auto_notes ? 'on' : ''}`} onClick={() => toggleSetting('auto_notes')} title="Write notes automatically">
@@ -958,6 +1000,10 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
       </div>
       {drag && <div className="drop-overlay"><ImageIcon size={28} /> Drop to attach</div>}
       {matPicker && <MaterialPicker onClose={() => setMatPicker(false)} onPick={attachPage} />}
+    </div>
+    {showWs && <div className="ws-scrim" onClick={closeWs} />}
+    {showWs && <ExerciseWorkspace chatId={chatId} workspace={ws} behind={uncovered(ws, messages)} canRefresh={messages.length > 0}
+      onWorkspace={takeWorkspace} onClose={closeWs} />}
     </div>
   )
 }

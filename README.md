@@ -25,8 +25,11 @@
 | 🗓️ **Study planner** | Just talk to it. Pick your materials folder; the Planner reads every past exam and *asks you* about exam dates, hours per day and weekends. Then it writes **Quick Plan**, **Study Plan**, **Time Estimates** and **Context** as markdown files you keep. |
 | ⏱️ **Real time estimates** | Minutes come from the material itself (points, exam length, question type, how new the topic is), not "90 min per block". Logging progress recalibrates them. |
 | ✅ **Daily check-in** | Each day mark tasks as *done*, *took a different time* or *skipped* (or "I didn't study today") and press **Update my plan**. Or just tell the Planner in its chat. It reschedules and recalibrates every file. **Study this** opens a tutor chat on that exact exercise. |
-| 🧑‍🏫 **Tutor** | Teaches from zero, anchored to a real exercise. Guides you step by step. Doesn't solve it for you. |
-| 🔍 **Reviewer** | A second agent checks every tutor reply for correctness, completeness and answer-giving *before* you see it. |
+| 🧑‍🏫 **Tutor** | Groups routine work, pauses at decisions and gives direct solutions on request. The exercise workspace keeps your current solution and next step visible. Pin a field to keep it through automatic updates. |
+| 🔍 **Reviewer** | Checks substantive replies before you see them. Disable the fast path in Settings to review short routine continuations too. |
+| **Practice** | Revisit skills from your chats, add questions, retry mistakes and run timed exams. A later independent success can mark a skill retained. Multiple-choice rounds use a compatible local PDF with a numbered answer key. |
+| **Flexible days** | Choose a minimum, target or full day. The day view carries unfinished tasks forward without rewriting the weekly file. Log real minutes and optionally rate the session. |
+| **Optional local add-ons** | Developer-only extensions can be kept in ignored paths. Clean checkouts work when those files are absent. |
 | 🧠 **Personal memory** | Criticise the teaching ("you skipped why this works") and it becomes a lasting rule for **you**: general rules, plus a separate memory for each course. |
 | 📝 **Notes agent per course** | After every reviewed answer, the course's own Notes agent updates your notes (section by section, so nothing you wrote is lost) and a Notes reviewer checks the change. A card under the answer shows what changed; reply to it ("put the derivation first") and the note is fixed and the preference remembered. |
 | 🔗 **Your Codex chats** | Continue the chats you already have in the Codex app or CLI, not copies. Scaffold sends your messages into the same thread, the Reviewer checks Codex's answers, and the Notes agent takes the notes. |
@@ -42,6 +45,10 @@
 <sub>The <b>study plan</b>: built from a conversation, with real time estimates for every exam question and a daily check-in.</sub>
 
 </div>
+
+Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help sends the question and your choice to the configured tutor. The planner receives summaries of logged study sessions.
+
+Optional local developer add-ons are excluded from Git and may be absent. The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering.
 
 ## 🚀 How to run
 

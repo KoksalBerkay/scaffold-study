@@ -10,3 +10,7 @@ test-runs/
 Scaffold.app/
 frontend/dist-next/
 frontend/dist-old/
+frontend/src/local-tools/
+frontend/tests/local-tools.test.mjs
+backend/app/_local_tools.py
+backend/tests/test_local_tools.py

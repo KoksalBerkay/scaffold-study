@@ -263,6 +263,9 @@ def usage_summary(entries: list[dict]) -> dict:
 async def _codex(cfg: dict, system: str, messages: list[dict]) -> str:
     if not shutil.which("codex"):
         raise LLMError("Codex CLI not found. Install it and run `codex login`.")
+    from .codexpool import POOL, PoolError, PoolPaused, unauthorized
+    if cfg.get("_role") in ("background", "notes") and POOL.health.hold_background():
+        raise LLMError(friendly_error("codex", "unauthorized"))  # refused a moment ago: the student's own messages still try
     # a fixed, empty working folder: Codex puts its path near the top of the prompt, and a new random folder per call
     # would make every call look new to the provider's prompt cache
     run_dir = WORKSPACE / "cache" / "codex-run"
@@ -271,7 +274,6 @@ async def _codex(cfg: dict, system: str, messages: list[dict]) -> str:
     if not base.exists() or base.read_text() != CODEX_BASE:
         base.write_text(CODEX_BASE)
     if cfg.get("model") and load_settings().get("codex_pool", True):
-        from .codexpool import POOL, PoolError
         try:
             text, usage = await POOL.run(model=cfg["model"], effort=cfg.get("effort") or None, base=CODEX_BASE,
                                          instructions=system, text=_flatten_body(messages), images=_all_images(messages),
@@ -284,6 +286,8 @@ async def _codex(cfg: dict, system: str, messages: list[dict]) -> str:
             return text
         except asyncio.TimeoutError:
             raise LLMError("The model took too long and was stopped.")  # a second full-length try would not help
+        except PoolPaused:
+            pass  # cooling down after a refused sign-in (logged once, shown in the app): go straight to the one-off call
         except (PoolError, KeyError, OSError) as e:
             # the pool is an optimisation only: fall back to a plain one-off call
             (WORKSPACE / "logs").mkdir(parents=True, exist_ok=True)
@@ -311,6 +315,10 @@ async def _codex(cfg: dict, system: str, messages: list[dict]) -> str:
                 except Exception:
                     pass
         text = out_file.read_text() if out_file.exists() else ""
+        if code == 0:
+            POOL.health.one_off(True)
+        elif unauthorized(err + "\n" + out):
+            POOL.health.one_off(False)
         if code == 0 and not text.strip():
             return ""
         if code != 0 or not text.strip():

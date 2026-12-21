@@ -266,6 +266,11 @@ export default function PlanView({ onStudy }) {
   const current = state?.files?.[tab] ?? state?.extras?.[tab] ?? ''
   const { body, meta, offset } = useMemo(() => splitFrontmatter(current), [current])
   const progress = useMemo(() => weekProgress(state?.files?.['Quick Plan'] || ''), [state])
+  // the daily budget in minutes: the plan's own number wins over the setup it was built from; 0 = unknown
+  const budget = Math.round(60 * (parseFloat(splitFrontmatter(state?.files?.['Quick Plan'] || '').meta.hours_per_day) || Number(state?.setup?.hours_per_day) || 0))
+  const [practice, setPractice] = useState(null)
+  const loadPractice = () => api('/api/practice').then(setPractice).catch(() => {}) // the plan works without it
+  useEffect(() => { loadPractice() }, [])
 
   const watch = async (steps, doneMsg) => {
     setMode('generating')
@@ -315,10 +320,9 @@ export default function PlanView({ onStudy }) {
     runJob('/api/planner/log', { text }, ['Reading your log', 'Recalibrating estimates and rescheduling', 'Updating files'], 'Plan updated with your progress.')
   }
 
-  const checkIn = async (message, doneLines) => {
-    for (const raw of doneLines) {
-      const n = (state.files['Quick Plan'] || '').split('\n').indexOf(raw) + 1
-      if (n > 0) { try { await api('/api/planner/toggle', { method: 'POST', body: { line: n, checked: true, file: 'Quick Plan', text: raw } }) } catch (e) { /* the planner will still record it */ } }
+  const checkIn = async (message, doneTasks) => {
+    for (const t of doneTasks) {
+      try { await api('/api/planner/toggle', { method: 'POST', body: { line: t.line, checked: true, file: 'Quick Plan', text: t.raw } }) } catch (e) { /* the planner will still record it */ }
     }
     try {
       await api('/api/chats/studyplanner/messages', { method: 'POST', body: { text: message } })
@@ -379,7 +383,7 @@ export default function PlanView({ onStudy }) {
         </div>
       </header>
 
-      <TodayCard quickPlan={state.files['Quick Plan']} onTalk={() => { window.location.hash = '/planchat' }} onSend={checkIn} />
+      <TodayCard quickPlan={state.files['Quick Plan']} budget={budget} practice={practice} onSend={checkIn} onStudy={onStudy} onLogged={loadPractice} />
 
       <div className="tabs">
         {allTabs.map((t) => (
@@ -416,7 +420,7 @@ export default function PlanView({ onStudy }) {
           </>}>
           <p className="muted">Say what you did and how long it really took. The planner records it in <b>Time Estimates</b>, recalibrates similar questions and moves unfinished work forward.</p>
           <textarea autoFocus rows={6} value={logText} onChange={(e) => setLogText(e.target.value)}
-            placeholder={'e.g. Databases 2 July: Q1–Q3 done in 35 min. Q4 SQL took 70 min, much longer than planned.\nSkipped Linear Algebra today.'} />
+            placeholder={'e.g. Practice exam 3: Q1–Q3 done in 35 min. Q4 took 70 min, much longer than planned.\nSkipped the reading today.'} />
           <p className="muted small">Ticked tasks are sent along automatically.</p>
         </Modal>
       )}

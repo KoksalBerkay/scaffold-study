@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -16,7 +17,7 @@ MAX_PAGES = 400
 
 KIND_RULES = [
     ("solution", r"sol(ution|uzion|uz)?s?\b|solved|answers?|correct(ion|ed)|svolt|risolt"),
-    ("exam", r"exam|esame|appello|compito|midterm|final|quiz|poliquiz|test\b|prova|past[ _-]?paper"),
+    ("exam", r"exam|esame|appello|compito|midterm|final|quiz|test\b|prova|past[ _-]?paper"),
     ("slides", r"slide|lecture|lezione|lesson|chapter|capitolo|\bch\d"),
     ("exercises", r"exercis|esercit|sheet|homework|hw\d|problem|lab\b|lab\d|tutorial|practice"),
     ("notes", r"notes|appunti|summary|riassunt|cheat"),
@@ -101,6 +102,21 @@ def iter_files(root: Path):
             continue
         if p.is_file() and p.suffix.lower() in SUPPORTED:
             yield p
+
+
+def walk_files(root: Path, suffix: str, skip: frozenset = frozenset(), max_entries: int = 20_000, max_depth: int = 12):
+    """Files with this suffix, by name only (nothing is opened). Bounded, without hidden files and without symlinks."""
+    seen = 0
+    for folder, dirs, files in os.walk(root, followlinks=False):
+        depth = len(Path(folder).relative_to(root).parts)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in skip) if depth < max_depth else []
+        for name in sorted(files):
+            seen += 1
+            p = Path(folder) / name
+            if not name.startswith(".") and p.suffix.lower() == suffix and not p.is_symlink() and p.is_file():
+                yield p
+            if seen >= max_entries:
+                return
 
 
 def scan(root: Path) -> list[dict]:

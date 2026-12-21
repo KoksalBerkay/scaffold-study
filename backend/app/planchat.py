@@ -67,6 +67,7 @@ def _context() -> str:
     plan = planner.read_plan()
     if plan.get("Quick Plan"):
         parts += ["## Current Quick Plan (this week)", plan["Quick Plan"][:5000]]
+    parts.append(planner.session_data())
     return "\n\n".join(parts)
 
 
@@ -147,7 +148,7 @@ async def planchat_turn(cid: str, body: dict, retry: bool = False, **_):
     usage: list = []
     _llm.usage_var.set(usage)
     # instructions and conversation first (cacheable), what the planner can see right now last
-    system = render_prompt("planner_chat", today=planner.today_str())
+    system = render_prompt("planner_chat", today=planner.today_str()) + planner.PLANNING_RULES
     history = chat.history_for_model(cid, (prior + [user_msg])[-30:])
     history[-1] = {**history[-1], "content": history[-1]["content"] + "\n\n=== WHAT YOU CAN SEE RIGHT NOW (loaded by the app) ===\n" + _context()}
     out = None

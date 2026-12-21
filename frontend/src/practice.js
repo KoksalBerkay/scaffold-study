@@ -1,0 +1,57 @@
+/* Pure logic of the Practice page (no React, so `node --test` can run it). */
+
+export const STATE_LABEL = { new: 'New', retry: 'Retry', guided: 'With help', independent: 'Alone once', retained: 'Retained' }
+export const MARKS = [
+  { id: 'independent', label: 'Solved it alone' },
+  { id: 'guided', label: 'Needed help' },
+  { id: 'missed', label: 'Missed it' },
+]
+export const COUNT_LABEL = { independent: 'alone', guided: 'with help', missed: 'missed', correct: 'correct', wrong: 'wrong', blank: 'blank' }
+
+/** The first due questions that fit in the minutes (the server sorts them). Always at least one. */
+export function pickSession(items, minutes) {
+  const out = []
+  let used = 0
+  for (const it of items) {
+    if (!it.due || (out.length && used + it.minutes > minutes)) continue
+    out.push(it)
+    used += it.minutes
+  }
+  return out
+}
+
+/** "Q30", "30" or " q 30." → 30; anything else → null. */
+export function questionNumber(text) {
+  const m = String(text ?? '').trim().match(/^q?\s*(\d{1,4})\.?$/i)
+  return m ? Number(m[1]) : null
+}
+
+/** The questions of one quiz round: from a number on, or the mistakes. */
+export function quizRound(bank, { from = 1, size = 10, mistakes = false }) {
+  const missed = new Set(bank.missed)
+  return bank.questions.filter((q) => (mistakes ? missed.has(q.n) : q.n >= from)).slice(0, size)
+}
+
+export const LETTERS = 'ABCDE'
+
+/** The option a key press picks ("c" or "3" → "C"), or null when the question has no such option. */
+export function letterForKey(key, count) {
+  if (key?.length !== 1) return null
+  const at = Math.max(LETTERS.indexOf(key.toUpperCase()), '12345'.indexOf(key))
+  return at >= 0 && at < count ? LETTERS[at] : null
+}
+
+/** The message that asks the Tutor about one quiz question, with the option the student picked. */
+export function tutorQuestion(q, choice, answer) {
+  const line = (l) => `${l}) ${q.options[LETTERS.indexOf(l)]}`
+  return [
+    `Quiz question ${q.n}${q.id ? ` (quiz id ${q.id})` : ''}:`, q.text, q.options.map((_, i) => line(LETTERS[i])).join('\n'),
+    choice === answer ? `I chose ${line(choice)}, which the answer key marks as correct. Explain why it is right and why each other option is wrong.`
+      : `I chose ${line(choice)}\nThe answer key says ${line(answer)}\n\nExplain why my choice is wrong, what would make it tempting, and why the key's answer is right. If you think the key is wrong, say so.`,
+  ].join('\n\n')
+}
+
+export function clock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}

@@ -3,6 +3,7 @@ import { Cpu, KeyRound, ScrollText, Brain, FolderCog, CheckCircle2, XCircle, Loa
 import { api, apiRetry } from '../api'
 import { FolderPicker, useToast } from '../components/ui'
 import ModelPicker, { modelLabel } from '../components/ModelPicker'
+import CodexStatus from '../components/CodexStatus'
 
 const ROLE_INFO = {
   planner: { label: 'Planner', hint: 'Builds and updates your study plan. Benefits from strong reasoning.' },
@@ -13,7 +14,7 @@ const ROLE_INFO = {
 }
 const PROMPT_INFO = {
   planner_chat: 'Planner conversation', planner: 'Study planner', plan_updater: 'Plan updater', tutor: 'Tutor', reviewer: 'Reviewer',
-  notetaker: 'Note-taker', notes_agent: 'Notes agent', notes_reviewer: 'Notes reviewer', memory_updater: 'Memory updater', summary: 'Chat summary', math: 'Math formatting (shared)',
+  notetaker: 'Note-taker', notes_agent: 'Notes agent', notes_reviewer: 'Notes reviewer', memory_updater: 'Memory updater', summary: 'Chat summary', math: 'Math formatting (shared)', teaching: 'Teaching style (shared)',
 }
 const SECTIONS = [
   { id: 'models', label: 'Models', icon: Cpu },
@@ -99,6 +100,7 @@ function Models({ settings, setSettings, save }) {
       <section className="card">
         <h3>Connections</h3>
         <p className="muted small">Use a subscription you already have, or an API key. Keys stay on this computer.</p>
+        <CodexStatus full />
         <div className="provider-grid">
           {Object.entries(catalog).map(([id, p]) => (
             <div key={id} className={`provider ${p.status.ready ? 'ready' : ''}`}>
@@ -158,7 +160,7 @@ function Prompts() {
         <div className="row between">
           <div>
             <b>{PROMPT_INFO[sel]}</b>
-            <div className="muted small">{'{{memory}}'}, {'{{math_rules}}'} and {'{{today}}'} are filled in automatically.</div>
+            <div className="muted small">{'{{memory}}'}, {'{{teaching}}'}, {'{{math_rules}}'} and {'{{today}}'} are filled in automatically.</div>
           </div>
           <div className="row">
             <button className="btn ghost small" onClick={reset} disabled={!cur?.customized}><RotateCcw size={14} /> Reset to default</button>
@@ -243,18 +245,21 @@ function PlanFolder({ settings, save }) {
 
 function Folders({ settings, save }) {
   const [pick, setPick] = useState(null)
+  const fields = [
+    { key: 'materials_path', label: 'Materials folder', hint: 'Your course files. Only read, never changed.' },
+    { key: 'notes_path', label: 'Notes folder', hint: 'Where notes and the study plan are written. Point it at an Obsidian vault if you like.' },
+    ...(settings.local_tools || []),
+  ]
   return (
     <div className="card stack">
       <h3>Folders</h3>
-      {[
-        ['materials_path', 'Materials folder', 'Your course files. Only read, never changed.'],
-        ['notes_path', 'Notes folder', 'Where notes and the study plan are written. Point it at an Obsidian vault if you like.'],
-      ].map(([key, label, hint]) => (
+      {fields.map(({ key, label, hint, clear_label }) => (
         <div key={key} className="field">
           <span>{label}</span>
           <div className="folder-row">
             <div className="folder-path">{settings[key] || (key === 'notes_path' ? settings.notes_path_effective : 'Not set')}</div>
-            <button className="btn" onClick={() => setPick(key)}><FolderOpen size={15} /> Change</button>
+            {clear_label && settings[key] && <button className="btn ghost" onClick={() => save({ [key]: '' })}>{clear_label}</button>}
+            <button className="btn" onClick={() => setPick(key)}><FolderOpen size={15} /> {settings[key] || (key === 'notes_path' && settings.notes_path_effective) ? 'Change' : 'Choose'}</button>
           </div>
           <span className="muted small">{hint}</span>
         </div>
@@ -262,7 +267,8 @@ function Folders({ settings, save }) {
       <PlanFolder settings={settings} save={save} />
       <div className="field">
         <span>Tutor behaviour</span>
-        <label className="check-row"><input type="checkbox" checked={settings.review} onChange={(e) => save({ review: e.target.checked })} /> Reviewer checks every reply</label>
+        <label className="check-row"><input type="checkbox" checked={settings.review} onChange={(e) => save({ review: e.target.checked })} /> Review tutor replies before showing them</label>
+        <label className="check-row"><input type="checkbox" checked={settings.fast_path !== false} disabled={!settings.review} onChange={(e) => save({ fast_path: e.target.checked })} /> Skip the review for routine “okay, next” replies that contain nothing new to check</label>
         <label className="check-row"><input type="checkbox" checked={settings.auto_notes} onChange={(e) => save({ auto_notes: e.target.checked })} /> Write notes automatically</label>
       </div>
       {pick && <FolderPicker initial={settings[pick] || settings.notes_path_effective} onClose={() => setPick(null)} onPick={(p) => { save({ [pick]: p }); setPick(null) }} />}

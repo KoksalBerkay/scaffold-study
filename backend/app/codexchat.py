@@ -11,22 +11,23 @@ from pathlib import Path
 
 from fastapi import Body, HTTPException
 
-from . import chat, codexlink, llm
+from . import chat, codexlink, llm, practice, workspace
 from .chat import (ChatGone, append_message, broadcast, chat_course, expand_attachments, load_messages, load_meta,
                    review_loop, router, save_meta)
-from .config import get_memory, load_settings, write_atomic
+from .config import get_memory, get_prompt, load_settings, write_atomic
 from .files import normalize_math
-from .planner import plan_dir
+from .planner import PLANNING_RULES, plan_dir
 
 TUTOR_HEADER = (
     "[Scaffold] Sent from Scaffold, the student's study app. Before the student sees your reply, a separate "
-    "Reviewer checks it (correct? any skipped step or untaught prerequisite? answer given away?) and may send it back "
-    "to you. Teach step by step as usual. Do not create, edit or append to note files, and do not include notes in your "
+    "Reviewer checks it (correct? a missing reason or prerequisite? an answer given away unasked?) and may send it back "
+    "to you. Teach by meaningful decisions, not microsteps, follow the source's order, stay in scope, and give direct "
+    "help when the student asks for it. Do not create, edit or append to note files, and do not include notes in your "
     "reply: Scaffold's Notes agent writes the notes from your reviewed reply. This replaces any earlier instruction in this "
     "chat to take notes yourself. Other files you may edit when the student asks.")
 PLANNER_HEADER = (
     "[Scaffold] Sent from Scaffold's study planner. Keep the plan files in \"{plan}\" up to date as you normally do; "
-    "Scaffold's plan page shows them.")
+    "Scaffold's plan page shows them." + PLANNING_RULES)
 STEER_HEADER = ("[Scaffold] The student stopped your previous answer to add the message below. Take it into account, "
                 "and still answer what they asked before.")
 REVIEW_HEADER = ("[Scaffold Reviewer] The student has not seen your last reply yet. Rewrite it and fix these points. "
@@ -203,11 +204,21 @@ def tutor_files(steps: list[dict], cwd: str | None) -> dict:
 
 
 def _memory_block(meta: dict, course: str | None) -> tuple[str, str]:
-    mem = get_memory(course, notes=False)
-    h = hashlib.sha1(mem.encode()).hexdigest()[:12]
+    """The teaching style and the student's preferences, sent when they changed since the thread last got them."""
+    mem, style = get_memory(course, notes=False), get_prompt("teaching").strip()
+    h = hashlib.sha1(f"{style}\n{mem}".encode()).hexdigest()[:12]
     if meta["codex"].get("memory_hash") == h:
         return "", h
-    return f"\n\nThe student's saved preferences (follow them from now on):\n{mem.strip()}", h
+    return (f"\n\nFrom now on, teach in this style. It replaces earlier instructions about step size and about withholding "
+            f"answers:\n{style}\n\nThe student's saved preferences (follow them from now on; they win over the teaching "
+            f"style):\n{mem.strip()}"), h
+
+
+def _workspace_block(cid: str, meta: dict) -> tuple[str, str]:
+    """The saved exercise workspace, sent when it changed since the thread last got it."""
+    text = workspace.for_tutor(cid)
+    h = hashlib.sha1(text.encode()).hexdigest()[:12] if text else ""
+    return ("" if not text or meta["codex"].get("workspace_hash") == h else "\n\n" + text), h
 
 
 async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
@@ -255,9 +266,10 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
     # the Reviewer also sees screenshots sent in the last few messages (Codex itself remembers them)
     review_images = list(dict.fromkeys([p for m in prior[-6:] for p in (m.get("image_paths") or [])] + images))[-6:]
 
-    header = PLANNER_HEADER.format(plan=plan_dir()) if planner else TUTOR_HEADER
+    header = PLANNER_HEADER.format(plan=plan_dir()) + "\n\n" + practice.planner_summary() if planner else TUTOR_HEADER
     mem_block, mem_hash = ("", link.get("memory_hash")) if planner else _memory_block(meta, course)
-    prompt = header + mem_block
+    ws_block, ws_hash = ("", "") if planner else _workspace_block(cid, meta)
+    prompt = header + mem_block + ws_block
     if user_msg.get("steer"):
         prompt += "\n\n" + STEER_HEADER
     prompt += "\n\n---\n\n" + user_msg["model_content"]
@@ -299,7 +311,10 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
             yield ev
     meta = load_meta(cid)
     if meta.get("codex"):  # the chat may have been unlinked while Codex was answering: keep the answer anyway
-        meta["codex"]["memory_hash"] = mem_hash
+        # after a compaction the thread may have lost them: send the style and preferences again next time
+        compacted = any(a["kind"] == "compact" for a in activity)
+        meta["codex"]["memory_hash"] = None if compacted else mem_hash
+        meta["codex"]["workspace_hash"] = None if compacted else ws_hash
         save_meta(meta)
     yield act("draft", f"Codex answered ({len(draft.split())} words)")
 
@@ -316,7 +331,8 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
         # rebuilt before every review round: it includes the revisions' steps and reads edited files as they are now
         def material() -> str:
             return reviewer_material(steps, info, t0)
-        async for ev in review_loop(draft, user_msg, prior, material, review_images, course, settings, act, revise, review):
+        async for ev in review_loop(draft, user_msg, prior, material, review_images, course, settings, act, revise, review,
+                                    used_tools=bool(steps)):
             if isinstance(ev, tuple):
                 draft = ev[1]
             else:

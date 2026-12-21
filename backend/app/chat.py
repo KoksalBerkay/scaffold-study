@@ -8,12 +8,13 @@ import re
 import shutil
 import time
 import uuid
+import weakref
 from pathlib import Path
 
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import llm, materials
+from . import fastpath, llm, materials
 from .config import (WORKSPACE, course_memory_path, get_course_memory, get_memory, load_settings, materials_dir,
                      memory_path, notes_dir, read_json, render_prompt, write_atomic)
 from .files import normalize_math, notes_tree, note_target
@@ -300,9 +301,11 @@ def get_chat(cid: str):
     from . import codexchat, jobs
     meta = load_meta(cid)
     msgs = codexchat.display_messages(cid, meta) if meta.get("codex") else load_messages(cid)
+    from . import workspace
     from .notesagent import load_cards
     return {"meta": meta, "messages": msgs, "summary": read_summary(cid), "queue": load_queue(cid),
-            "running": jobs.running(f"chat:{cid}"), "context": codexchat.context_of(meta), "notes": load_cards(cid)}
+            "running": jobs.running(f"chat:{cid}"), "context": codexchat.context_of(meta), "notes": load_cards(cid),
+            "workspace": None if meta.get("kind") == "planner" else workspace.public(cid)}
 
 
 @router.patch("/api/chats/{cid}")
@@ -468,6 +471,11 @@ def build_context(meta: dict, user_text: str) -> tuple[str, str, list[str], list
 
     if meta.get("task"):
         parts.append(f"## This chat was started from a study-plan task\n{meta['task']}")
+    from . import workspace
+    saved = workspace.for_tutor(meta["id"])
+    if saved:
+        parts.append(saved)
+        found.append("Read your exercise workspace")
     for link in meta.get("pinned_files") or []:
         rel = _rel(root, link)
         if rel and (root / rel).is_file():  # a pinned file that was moved or deleted must not break every answer
@@ -491,7 +499,7 @@ def build_context(meta: dict, user_text: str) -> tuple[str, str, list[str], list
         hits = materials.search(root, user_text, k=4, prefer=course_dir)
         pinned_rel = {_rel(root, l) for l in meta.get("pinned_files") or []}
         if hits and hits[0]["file"] not in pinned_rel:
-            # the student usually names one paper ("the 2 July exam"): give the tutor that whole file, not only snippets
+            # the student usually names one paper by its date or title: give the tutor that whole file, not only snippets
             best = hits[0]["file"]
             full = materials.read_pages(root / best, None, max_chars=9000)
             if full.strip():
@@ -663,7 +671,7 @@ def _model_name(role: str) -> str:
 
 REVISE_PROMPT = ("REVIEWER FEEDBACK. Fix every point and return the full revised message for the student, nothing else. "
                  "Keep all correct teaching from your draft; change only what the points require. "
-                 "Never reveal a result the student has not produced yet:\n")
+                 "Never reveal a result the student has not produced yet, unless they explicitly asked for it:\n")
 
 
 RECENT_MAX = 6000  # characters of each recent message the Reviewer sees in full
@@ -692,13 +700,18 @@ def review_input(user_msg: dict, prior: list[dict], material_used: str, draft: s
 
 
 async def review_loop(draft: str, user_msg: dict, prior: list[dict], material_used, images: list[str],
-                      course: str | None, settings: dict, act, revise, review: dict):
+                      course: str | None, settings: dict, act, revise, review: dict, used_tools: bool = True):
     """Reviewer ⇄ author rounds. `revise(feedback, n)` yields events and finally ("result", new_draft).
+    A routine continuation with nothing to check skips them (fastpath.py; never when the Tutor `used_tools`).
     `material_used` is a string, or a function that builds it, called again before every round (so a revision's
     tool results and file edits reach the Reviewer).
     Yields events, and ("draft", text) whenever the draft changes. Fills `review` in place."""
     if not settings.get("review"):
         yield act("approved", "Review is off: showing the draft")
+        return
+    if settings.get("fast_path", True) and fastpath.routine(user_msg, prior, draft, used_tools):
+        yield act("approved", "Routine continuation with nothing new to check: review skipped")
+        review["skipped"], review["final"] = "routine", "skipped"
         return
     rsys = render_prompt("reviewer", course=course)
     max_rounds = int(settings.get("max_review_rounds", 2))
@@ -885,7 +898,8 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     review = {"enabled": bool(settings.get("review")), "rounds": [], "student_note": ""}
     # the Reviewer must see every image the Tutor saw (a screenshot sent earlier in the chat, pages it looked up)
     seen_images = list(dict.fromkeys(p for m in convo for p in (m.get("images") or [])))
-    async for ev in review_loop(draft, user_msg, prior, material_used, seen_images, course, settings, act, revise, review):
+    async for ev in review_loop(draft, user_msg, prior, material_used, seen_images, course, settings, act, revise, review,
+                                used_tools=bool(tool_log)):
         if isinstance(ev, tuple):
             draft = ev[1]
         else:
@@ -1060,27 +1074,84 @@ async def memory_job(cid: str, user_msg: dict, asst: dict, prev: str):
         broadcast({"type": "bg_error", "title": "Memory update failed", "message": str(e)[:200]})
 
 
-async def summary_job(cid: str, force: bool = False):
+async def _codex_side(cid: str, meta: dict, after: float) -> list[dict]:
+    """The last messages a linked chat got in the Codex app itself, which Scaffold's own transcript does not have."""
+    if not meta.get("codex"):
+        return []
+    from .codexchat import display_messages
+    shown = await asyncio.to_thread(display_messages, cid, meta)  # may ask Codex: keep the event loop free
+    return [m for m in shown if m.get("source") == "codex" and m.get("role") in ("user", "assistant")
+            and (m.get("ts") or 0) > after][-8:]
+
+
+_summary_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def summary_job(cid: str, force: bool = False) -> bool:
+    """One background call that refreshes the chat summary and the exercise workspace (workspace.py). Returns whether
+    the workspace was updated. One pass per chat at a time: a routine pass steps aside for a running one (the next
+    answer catches up), a forced one waits for it."""
+    lock = _summary_locks.setdefault(cid, asyncio.Lock())
+    waited = lock.locked()
+    if waited and not force:
+        return False
     try:
-        msgs = [m for m in load_messages(cid) if m.get("role") in ("user", "assistant")]
-        if not force and sum(len(m["content"]) for m in msgs) < 6000:
-            return
-        meta = load_meta(cid)
-        upto = meta.get("summary_upto") or 0
-        if not force and read_summary(cid) and len(msgs) - upto < 4:
-            return  # refreshed every 4 messages, not after every one
-        meta["summary_upto"] = len(msgs)
-        save_meta(meta)
-        prev = read_summary(cid)
-        # every message the previous summary does not cover yet (all of them for the first summary), at least the last 8
-        since = msgs[min(upto, max(0, len(msgs) - 8)):] if prev else msgs
-        recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {m['content']}" for m in since)
-        user = f"PREVIOUS SUMMARY:\n{prev or '(empty)'}\n\nMESSAGES SINCE THEN:\n{recent[-30000:]}"
-        out = await llm.complete("background", render_prompt("summary"), [{"role": "user", "content": user}])
-        (chat_dir(cid) / "summary.md").write_text(normalize_math(out))
+        async with lock:
+            return await _summarize(cid, force, waited)
     except Exception:
         if force:
             raise
+        return False
+
+
+async def _summarize(cid: str, force: bool, waited: bool) -> bool:
+    """The pass itself. The chat counts as summarized ("summary_upto") only once the result is written, so a failed call
+    is made up for at the next answer. A result that arrives after the chat was deleted or rewound is dropped."""
+    from . import workspace
+    msgs = [m for m in load_messages(cid) if m.get("role") in ("user", "assistant")]
+    if not force and sum(len(m.get("content") or "") for m in msgs) < workspace.MIN_CHARS:
+        return False
+    meta = load_meta(cid)
+    with_ws = meta.get("kind") != "planner"
+    upto = meta.get("summary_upto") or 0
+    prev = read_summary(cid)
+    newest = (msgs[-1].get("ts") or 0) if msgs else 0
+    # refreshed every 4 messages, not after every one. A chat whose summary is older than the workspace feature
+    # ("ws_tried" missing) is done at its next answer.
+    if not force and prev and meta.get("ws_tried") and len(msgs) - upto < 4:
+        return False
+    if waited and with_ws and prev and upto == len(msgs) and not meta.get("codex") and workspace.load(cid)["covers_ts"] >= newest > 0:
+        return True  # the pass this one waited for covered everything already
+    # every message the previous summary does not cover yet (all of them for the first summary), at least the last 8
+    since = msgs[min(upto, max(0, len(msgs) - 8)):] if prev else msgs
+    if with_ws:
+        since = sorted(since + await _codex_side(cid, meta, workspace.load(cid)["covers_ts"]), key=lambda m: m.get("ts") or 0)
+    if not since:
+        raise llm.LLMError("Nothing to work from yet. Send a message first.")
+    covers = max(m.get("ts") or 0 for m in since)
+    recent = "\n\n".join(f"{'STUDENT' if m['role'] == 'user' else 'TUTOR'}: {m.get('content') or ''}" for m in since)
+    user = f"PREVIOUS SUMMARY:\n{prev or '(empty)'}\n\nMESSAGES SINCE THEN:\n{recent[-30000:]}"
+    system = render_prompt("summary")
+    if with_ws:
+        system += workspace.PROTOCOL  # added here, so a customized summary prompt keeps working
+        user += workspace.for_model(workspace.load(cid), workspace.source_labels(meta, since))
+    out = await llm.complete("background", system, [{"role": "user", "content": user}])
+    # no await from here on: what is checked now still holds when it is written
+    summary, data = workspace.split_output(out)
+    meta = load_meta(cid)
+    if (newest and not any(m.get("ts") == newest for m in load_messages(cid))) or (meta.get("summary_ts") or 0) > covers:
+        return False
+    if not summary:
+        raise llm.LLMError("The summary came back empty. Try again.")
+    write_atomic(chat_dir(cid) / "summary.md", normalize_math(summary))
+    meta["summary_ts"], meta["summary_upto"] = covers, len(msgs)
+    if with_ws:
+        meta["ws_tried"] = True
+    save_meta(meta)
+    if not with_ws or not data or not workspace.apply(cid, data, covers):
+        return False
+    broadcast({"type": "workspace", "chat": cid})
+    return True
 
 
 def _remember_error(cid: str, message: str):
@@ -1187,6 +1258,20 @@ def _rewrite_transcript(cid: str, msgs: list[dict]):
     write_atomic(chat_dir(cid) / "transcript.jsonl", "".join(json.dumps(m) + "\n" for m in msgs))
 
 
+def _forget_removed(cid: str, meta: dict, kept: list[dict], ts: float):
+    """After a rewind: a summary or workspace that covers removed messages must not bring them back. Both are rebuilt
+    at a later answer."""
+    from . import workspace
+    talk = [m for m in kept if m.get("role") in ("user", "assistant")]
+    if ((meta.get("summary_upto") or 0) > len(talk) or (meta.get("compact_ts") or 0) > (ts or 0)
+            or (meta.get("summary_ts") or 0) >= (ts or 0) > 0):
+        (chat_dir(cid) / "summary.md").unlink(missing_ok=True)
+        for k in ("summary_upto", "summary_ts", "compact_ts", "context", "ws_tried"):
+            meta.pop(k, None)
+        save_meta(meta)
+    workspace.rewind(cid, ts or 0)
+
+
 @router.post("/api/chats/{cid}/rewind")
 async def rewind(cid: str, body: dict = Body(...)):
     """Edit a message you sent, or send it again: the chat goes back to just before it (that message and every
@@ -1237,21 +1322,17 @@ async def rewind(cid: str, body: dict = Body(...)):
             raise HTTPException(400, str(e))
         meta = load_meta(cid)
         meta["codex"].pop("memory_hash", None)  # the turn that carried the memory may be gone: send it again
+        meta["codex"].pop("workspace_hash", None)
         save_meta(meta)
-        _rewrite_transcript(cid, [m for m in load_messages(cid) if (m.get("ts") or 0) < ts])
+        kept = [m for m in load_messages(cid) if (m.get("ts") or 0) < ts]
+        _rewrite_transcript(cid, kept)
+        _forget_removed(cid, meta, kept, ts)
     else:
         msgs = load_messages(cid)
         idx = next(i for i, m in enumerate(msgs) if m.get("role") == "user" and m.get("ts") == ts)
         kept = msgs[:idx]
         _rewrite_transcript(cid, kept)
-        # a summary that covers removed messages must not bring them back: drop it (it is rebuilt later)
-        talk = [m for m in kept if m.get("role") in ("user", "assistant")]
-        if (meta.get("summary_upto") or 0) > len(talk) or (meta.get("compact_ts") or 0) > (ts or 0):
-            (chat_dir(cid) / "summary.md").unlink(missing_ok=True)
-            meta.pop("summary_upto", None)
-            meta.pop("compact_ts", None)
-            meta.pop("context", None)
-            save_meta(meta)
+        _forget_removed(cid, meta, kept, ts)
     _detach_cards(cid, ts)
     meta = load_meta(cid)
     if meta.get("last_error"):
@@ -1335,6 +1416,11 @@ async def compact_turn(cid: str):
         yield {"type": "status", "stage": "compacting", "detail": "Codex is compacting this chat"}
         async for _, sec in codexlink.compact(meta["codex"]["thread"]):
             yield {"type": "status", "stage": "compacting", "detail": "Codex is compacting this chat", "elapsed": sec, "heartbeat": True}
+        meta = load_meta(cid)
+        if meta.get("codex"):
+            meta["codex"].pop("memory_hash", None)  # the preferences and teaching style may be summarized away: send them again
+            meta["codex"].pop("workspace_hash", None)
+            save_meta(meta)
         yield {"type": "compacted"}
         return
     msgs = [m for m in load_messages(cid) if m.get("role") in ("user", "assistant")]

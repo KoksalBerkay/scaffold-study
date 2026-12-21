@@ -14,6 +14,27 @@ from .files import parse_file_blocks, write_note
 DEFAULT_PLAN_DIR = "Study Plan"
 PLAN_FILES = ["Quick Plan", "Study Plan", "Time Estimates", "Context"]
 
+# Added in code to every planner prompt, also the linked Codex one, so a customized prompt keeps them. No braces: the
+# Codex header is a format string.
+PLANNING_RULES = """
+
+## Realistic planning (added by the app)
+These rules win over "fill each day". The student's own explicit wishes win over these rules.
+- Day sizes: the app lets the student choose a minimum day (about 20 min), a target day (about 100 min) or a full day (about 180 min), always capped to their daily time budget. Plan for the target, never above the full size or the budget. Do not write three versions: order each day's tasks by value, so that the first task alone makes a useful 20 minutes and the first 100 minutes make sense on their own.
+- Actionable starts: every task names the exact file, the question or pages, and after the minutes what to do first.
+- Priorities: tasks with explicit due dates first, upcoming exam preparation second, and assignments without deadlines third. Use actual dates, honor the student's stated priorities, and do not assume a task belongs to a particular course.
+- Missed days: the app already shows unfinished tasks on the next day without changing the files. When you reschedule, spread them over the coming days, never stack them on one day, and do not comment on the delay.
+- Estimate by stage, and say which one you used: first encounter (learning it: 3-5 times the exam time), guided (solving it with help: 2-3 times), independent (solving it alone: 1-1.5 times), retry of a mistake (short: up to 1 time). One question can need several stages on different days. Reading a solution completes none of them.
+- Use recorded minutes for calibration, compared only with the same stage. Never invent a duration: a task without recorded or reported minutes has an unknown duration.
+- Enjoyment ratings are optional. Use them only to choose between equally useful tasks or to vary a day.
+- Keep the Quick Plan format exactly as it is: the same headings, one checklist line per task, "~N min". Add no sections for day sizes or stages.
+"""
+
+
+def session_data() -> str:
+    from . import practice  # practice uses chat, which uses this module
+    return practice.planner_summary()
+
 
 def plan_dir() -> str:
     """The plan's folder inside the notes folder (Settings → Folders → Study plan folder)."""
@@ -111,13 +132,14 @@ async def generate(setup: dict):
     n_files = sum(len(c["files"]) for c in courses if c["name"] in include)
     yield {"type": "status", "stage": "scan", "detail": f"Inventory ready: {n_files} files in {len(include)} courses"}
 
-    system = render_prompt("planner", today=today_str())
+    system = render_prompt("planner", today=today_str()) + PLANNING_RULES
     existing = read_plan()
     user = "SETUP:\n" + _format_setup(setup) + "\n\nINVENTORY:\n" + inventory
     if existing:
         user += "\n\nEXISTING FILES:\n" + "\n\n".join(f"### {k}.md\n{v}" for k, v in existing.items())
     else:
         user += "\n\nEXISTING FILES: none (first plan)."
+    user += "\n\n" + session_data()
 
     text = None
     async for ev in with_heartbeat(llm.complete("planner", system, [{"role": "user", "content": user}]),
@@ -141,10 +163,10 @@ async def log_progress(text: str):
     for line in qp.splitlines():
         if re.match(r"\s*- \[[xX]\]", line):
             ticked.append(line.strip())
-    system = render_prompt("plan_updater", today=today_str())
+    system = render_prompt("plan_updater", today=today_str()) + PLANNING_RULES
     user = ("PLAN FILES:\n" + "\n\n".join(f"<<<FILE notes/{plan_dir()}/{k}.md\n{v}\nFILE>>>" for k, v in existing.items())
             + "\n\nTICKED TASKS IN THE APP:\n" + ("\n".join(ticked) or "(none)")
-            + "\n\nSTUDENT'S PROGRESS LOG:\n" + text)
+            + "\n\n" + session_data() + "\n\nSTUDENT'S PROGRESS LOG:\n" + text)
     out = None
     async for ev in with_heartbeat(llm.complete("planner", system, [{"role": "user", "content": user}]),
                                    "thinking", "Recalibrating estimates and rescheduling"):

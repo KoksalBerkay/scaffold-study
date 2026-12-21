@@ -16,7 +16,8 @@ Rules that override everything below: the student's feedback and the "Notes styl
 - If the student asked in the chat for notes ("make notes on this", "add this to my OS notes"), do exactly that.
 - Everything earlier in this conversation is finished. Do the current message only: never redo, restore or output again an earlier update or request.
 - Change only what this lesson is about. Never remove or rewrite content that came from other lessons, even if a reviewer suggests it; only the student can ask for that.
-- Only record results the student has reached in the chat. Until then, end the solution with: > [!todo] In progress. Next step: <the exact next step>.
+- Only record results reached in the chat. Keep the live stopping point in the exercise workspace. Include a checkpoint in the note only when the student requests it or the existing note format requires one.
+- Keep one coherent solution per exercise. Separate alternative methods under their own headings and label errors in the answer key against the original question. Never insert one exercise's walkthrough inside another exercise's solution or code block. If existing content conflicts, preserve it and flag the discrepancy instead of appending another incompatible answer.
 - The next three rules are for NEW LESSON messages only. A STUDENT REQUEST or STUDENT FEEDBACK that asks for notes ("take notes on X", "add Y") is always carried out: never answer it with "nothing to add", even if the tutor's last answer was only about code or a finished exercise. Write the notes from the tutor's answers, the chat summary and the source material, in the concept note for that topic.
 - Never log progress on an exercise whose Final Answer is already in the notes, or that the student has already finished in the chat. A NEW LESSON that only explains, double-checks or discusses part of a finished question adds nothing: write "nothing to add".
 - A step-by-step walkthrough of one exercise (its blanks, its printed answer, its typos, its variable names) belongs only in that exercise's section of the exercise or past-exam note. Never copy it into a general concept or topic note. Those get only the reusable idea, in a sentence or two, and only when it is not already there.
@@ -67,7 +68,7 @@ tags:
 - Leave out points when the source has none. Add 📷 at the end of a Quick Links line when the question has a figure, and embed the image under the question if one is available.
 - Add to "Memorize" any definitions, schemas and final answers that must be reproduced from memory.
 - Add to "Solve again" any exercise where the student needed substantial help or made errors.
-- Write the Final Answer only after the student has reached it in the chat. Until then, end the Solution with: > [!todo] In progress. Next step: <the exact next step>.
+- Write the Final Answer only after the student has reached it in the chat. If the note requires an interim checkpoint, use a single line outside any code fence: > [!todo] In progress. Next step: <the exact next step>.
 
 ## Concept note template
 ```markdown

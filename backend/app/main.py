@@ -18,6 +18,7 @@ from .config import (PROMPT_NAMES, ROOT, WORKSPACE, course_memory_path, default_
 from .files import note_target, notes_tree
 
 app = FastAPI(title="Scaffold")
+local_tools = None  # Optional trusted Python module beside main.py; workspace files are never imported.
 # only requests addressed to this computer: a web page that rebinds its own domain to 127.0.0.1 is refused
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -68,6 +69,7 @@ def get_settings():
     for p in ("openai", "anthropic"):
         s["providers"][p]["api_key"] = _mask(s["providers"][p].get("api_key", ""))
     s["notes_path_effective"] = str(notes_dir())
+    s["local_tools"] = local_tools.get_settings() if local_tools is not None else []
     return s
 
 
@@ -79,6 +81,7 @@ def put_settings(body: dict = Body(...)):
         if new is None or "…" in new or new == "•••":
             body.setdefault("providers", {}).setdefault(p, {})["api_key"] = cur["providers"][p].get("api_key", "")
     body.pop("notes_path_effective", None)
+    body.pop("local_tools", None)
     # a save may carry only what changed: merge it into the current settings instead of replacing whole groups
     if isinstance(body.get("roles"), dict):
         body["roles"] = {**cur["roles"], **body["roles"]}
@@ -297,9 +300,20 @@ def note_write(body: dict = Body(...)):
 
 
 # ---------------- chats (added in chat.py) ----------------
-from . import codexchat, notesagent  # noqa: E402,F401  (they register their routes on the chat router)
-from .chat import router as chat_router  # noqa: E402
+from . import codexchat, codexpool, notesagent, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
+if Path(__file__).with_name("_local_tools.py").is_file():
+    from . import _local_tools as local_tools  # noqa: E402,F401  (trusted sibling module only)
+from .chat import broadcast, router as chat_router  # noqa: E402
 app.include_router(chat_router)
+
+
+@app.get("/api/codex/pool")
+async def codex_pool_status():
+    """Whether Scaffold's cached Codex calls are paused after a refused sign-in, and when they are tried again."""
+    return codexpool.POOL.health.status()
+
+
+codexpool.POOL.health.on_change = lambda s: broadcast({"type": "codex_pool", "status": s})
 
 
 # ---------------- frontend ----------------

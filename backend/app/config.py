@@ -14,7 +14,7 @@ DEFAULT_PROMPTS = Path(__file__).parent / "prompts"
 
 PROMPT_NAMES = [
     "planner_chat", "planner", "plan_updater", "tutor", "reviewer", "notes_agent", "notes_reviewer",
-    "memory_updater", "summary", "math",
+    "memory_updater", "summary", "math", "teaching",
 ]
 
 ROLES = ["planner", "tutor", "reviewer", "notes", "background"]
@@ -23,10 +23,12 @@ DEFAULT_SETTINGS = {
     "materials_path": "",
     "notes_path": "",  # empty = workspace/notes
     "plan_folder": "",  # inside the notes folder; empty = "Study Plan"
+    "quiz_file": "",  # multiple-choice PDF, relative to the materials folder; empty = the only one whose name fits (quiz.py)
     "auto_notes": True,
     "review_notes": True,  # the Notes reviewer checks every notes change before it is saved
     "review": True,
     "max_review_rounds": 2,
+    "fast_path": True,  # a routine "okay, next" reply with nothing new to check skips the Reviewer (see fastpath.py)
     "providers": {
         "openai": {"api_key": ""},
         "anthropic": {"api_key": ""},
@@ -183,6 +185,7 @@ def get_memory(course: str | None = None, notes: bool = True) -> str:
 def render_prompt(name: str, course: str | None = None, **values: str) -> str:
     text = get_prompt(name)
     values.setdefault("math_rules", get_prompt("math"))
+    values.setdefault("teaching", get_prompt("teaching").strip())  # the Tutor and the Reviewer share one teaching style
     # notes-style rules only reach the agents that write or check notes
     values.setdefault("memory", get_memory(course, notes=name.startswith("notes")))
     for k, v in values.items():

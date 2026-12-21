@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import time
 from pathlib import Path
@@ -24,12 +25,88 @@ KEEP_SETUPS = 24          # remember worker threads for this many recent agent s
 KEEP_IDLE_PER_SETUP = 3   # idle threads kept per setup (more are created when jobs run in parallel)
 
 
+COOLDOWN_FIRST = 60       # seconds without pool attempts after a refused sign-in; doubles while it keeps being refused
+COOLDOWN_MAX = 15 * 60
+SIGNED_OUT_HOLD = 60      # seconds background agents wait when the one-off call was refused too
+_UNAUTHORIZED = re.compile(r"unauthori[sz]ed|not logged in|status\w*\W{0,4}401\b|\b401\W{1,3}unauth|"
+                           r"(?:access|refresh|auth\w*) token\b.{0,60}\b(?:expired|revoked|invalid|already used)", re.I | re.S)
+
+
 class PoolError(Exception):
     pass
 
 
+class PoolPaused(PoolError):
+    """The pool is cooling down after a refused sign-in: use a one-off call, there is nothing new to report."""
+
+
+def unauthorized(text: str) -> bool:
+    return bool(_UNAUTHORIZED.search(text or ""))
+
+
+class PoolHealth:
+    """Stops a refused sign-in from costing a failed pool attempt on every call. After a refusal the pool is left alone
+    for a bounded, growing time, then a single call tries it again with a freshly started Codex server (which reads the
+    current login by itself). Scaffold never reads, changes or refreshes the login."""
+
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.failures = 0
+        self.until = 0.0
+        self.probing = False
+        self.signed_out_until = 0.0
+        self.signed_out = False
+        self.on_change = None  # called with status() when it changes
+
+    def status(self) -> dict:
+        state = "signed_out" if self.signed_out else "paused" if self.failures else "ok"
+        return {"state": state, "retry_at": self.until if self.failures else None, "failures": self.failures}
+
+    def _set(self, **values):
+        before = self.status()
+        for k, v in values.items():
+            setattr(self, k, v)
+        if self.on_change and self.status() != before:
+            try:
+                self.on_change(self.status())
+            except Exception:
+                pass  # showing the status must never break a model call
+
+    def enter(self) -> bool:
+        """Before a pool call. Raises PoolPaused while cooling down or while another call is the one trying again.
+        Returns True when this call is that try."""
+        if not self.failures:
+            return False
+        if self.probing or self.clock() < self.until:
+            raise PoolPaused("paused after a refused sign-in")
+        self.probing = True
+        return True
+
+    def refused(self, probe: bool):
+        if self.failures and not probe:
+            return  # calls that were already running when the first one was refused count once
+        n = self.failures + 1
+        self._set(failures=n, until=self.clock() + min(COOLDOWN_MAX, COOLDOWN_FIRST * 2 ** min(n - 1, 10)))
+
+    def worked(self, probe: bool):
+        if probe or not self.failures:
+            self._set(failures=0, until=0.0, signed_out=False, signed_out_until=0.0)
+
+    def one_off(self, ok: bool):
+        """How the plain `codex exec` call went: refused too (signed out), or working."""
+        if ok:
+            self._set(signed_out=False, signed_out_until=0.0)
+        else:
+            self._set(signed_out=True, signed_out_until=self.clock() + SIGNED_OUT_HOLD)
+
+    def hold_background(self) -> bool:
+        return self.signed_out and self.clock() < self.signed_out_until
+
+
 class CodexPool:
     def __init__(self):
+        self.health = PoolHealth()
+        self.restart = False  # the running server's sign-in was refused: start a new one before the next job
         self.proc: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task | None = None
         self.pending: dict[int, asyncio.Future] = {}
@@ -42,9 +119,15 @@ class CodexPool:
 
     # ---------- process ----------
     async def _ensure(self, features_off: list[str], run_dir: Path):
-        if self.proc and self.proc.returncode is None:
+        if self.proc and self.proc.returncode is None and not self.restart:
             return
         async with self.start_lock:
+            if self.restart and not self.thread_events:  # never while another job is still using it
+                if self.proc and self.proc.returncode is None:
+                    self.proc.kill()
+                if self.reader:  # its cleanup fails every waiting request: let it finish before new ones are made
+                    await asyncio.wait({self.reader}, timeout=10)
+                self.proc, self.restart = None, False
             if self.proc and self.proc.returncode is None:
                 return
             if not shutil.which("codex"):
@@ -155,9 +238,27 @@ class CodexPool:
             pass
         return tid
 
-    async def run(self, *, model: str, effort: str | None, base: str, instructions: str, text: str,
-                  images: list[str], run_dir: Path, features_off: list[str], role: str, timeout: float):
-        """One job. Returns (final_text, usage dict or None)."""
+    async def run(self, **job):
+        """One job (see _run). Raises PoolPaused at once while the pool is cooling down after a refused sign-in."""
+        probe = self.health.enter()
+        try:
+            out = await self._run(**job)
+            self.health.worked(probe)
+            return out
+        except PoolError as e:
+            if unauthorized(str(e)):
+                self.restart = True
+                self.health.refused(probe)
+            elif probe:
+                self.health.refused(probe)  # still not working: wait again instead of trying on every call
+            raise
+        finally:
+            if probe:
+                self.health.probing = False
+
+    async def _run(self, *, model: str, effort: str | None, base: str, instructions: str, text: str,
+                   images: list[str], run_dir: Path, features_off: list[str], role: str, timeout: float):
+        """Returns (final_text, usage dict or None)."""
         await self._ensure(features_off, run_dir)
         key = hashlib.sha1(f"{model}\n{base}\n{instructions}".encode()).hexdigest()[:16]
         pool = self.idle.setdefault(key, [])
