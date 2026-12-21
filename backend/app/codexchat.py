@@ -1,5 +1,5 @@
-"""Scaffold chats linked to a real Codex thread: the student's message goes into that thread, the Reviewer
-checks Codex's answer (sending feedback back into the same thread), and the background agents run as usual."""
+"""Scaffold chats linked to a real Codex thread (or continued by Claude or Antigravity, see handoff.py): the student's message goes
+into that thread, the Reviewer checks the answer (sending feedback back into the same thread), and the background agents run as usual."""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import Body, HTTPException
 
-from . import chat, codexlink, llm, practice, projects, workspace
+from . import agents, chat, codexlink, handoff, llm, practice, projects, workspace
 from .chat import (ChatGone, append_message, broadcast, chat_course, expand_attachments, load_messages, load_meta,
                    review_loop, router, save_meta)
 from .config import get_memory, get_prompt, load_settings, write_atomic
@@ -20,8 +20,8 @@ from .planner import PLANNING_RULES, plan_dir
 
 TUTOR_HEADER = (
     "[Scaffold] Sent from Scaffold, the student's study app. Before the student sees your reply, a separate "
-    "Reviewer checks that it is correct and may send it back to you. Open with the exact question and where the student "
-    "stopped. After you check their work, say what comes next. When they say they do not know or are stuck, explain it "
+    "Reviewer checks that it is correct and may send it back to you. When a question or task starts, or is "
+    "picked up again after a break, open with the exact question and where the student stopped; never on a follow-up message. After you check their work, say what comes next. When they say they do not know or are stuck, explain it "
     "fully instead of giving another hint. Teach by meaningful decisions, not microsteps, follow the source's order and "
     "stay in scope. Do not create, edit or append to note files, and do not include notes in your "
     "reply: Scaffold's Notes agent writes the notes from your reviewed reply. This replaces any earlier instruction in this "
@@ -59,6 +59,9 @@ def display_messages(cid: str, meta: dict) -> list[dict]:
 
 
 def context_of(meta: dict) -> dict | None:
+    provider = handoff.provider_of(meta)
+    if handoff.works_in_project(meta) and provider != "codex":
+        return (handoff.link_of(meta, provider) or {}).get("context")
     if meta.get("codex"):
         info = codexlink.thread_info(meta["codex"]["thread"])
         return codexlink.context_usage(info) if info else None
@@ -120,7 +123,7 @@ def reviewer_material(steps: list[dict], info: dict | None = None, since: float 
         if st["kind"] == "edit" and st.get("applied"):
             for e in st["edits"]:
                 edited.setdefault(e["path"], []).append(st["n"])
-    out = ["The Tutor (Codex) used normal tools in the student's project. Steps are numbered in the order they "
+    out = ["The Tutor used normal tools in the student's project. Steps are numbered in the order they "
            "happened (step 1 came first). The Tutor's file edits are real and already saved to disk."]
     if edited:
         diffs = {p: [e["diff"] for st in steps if st["kind"] == "edit" for e in st["edits"] if e["path"] == p and e["diff"]]
@@ -234,18 +237,24 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
     usage: list = []
     llm.usage_var.set(usage)
     meta = load_meta(cid)
-    link = meta.get("codex") or meta["project"]
-    fresh = not meta.get("codex")  # the first message of a project chat starts a new Codex thread in that project
-    if fresh:
+    provider = handoff.provider_of(meta)
+    name = agents.NAMES[provider]
+    link = handoff.link_of(meta, provider)
+    fresh = not link  # this assistant's first message in the chat starts its own conversation in the project
+    if provider != "codex":
+        info = {"id": (link or {}).get("id"), "cwd": (meta.get("codex") or meta["project"])["cwd"]}
+        link = {**(link or {}), **meta["engine"]}
+    elif fresh:
+        link = meta["project"]
         info = {"id": None, **link}
-        if not Path(info["cwd"]).is_dir():
-            raise llm.LLMError(f"The project folder is not there anymore: {info['cwd']}")
-    else:
+    if not fresh and provider == "codex":
         info = codexlink.thread_info(link["thread"])
         if not info:
             raise llm.LLMError("This Codex chat no longer exists in Codex (it was deleted or archived).")
         if codexlink.busy(link["thread"]):
             raise llm.LLMError("This chat is busy in Codex right now. Wait until it finishes there, then try again.")
+    elif not Path(info["cwd"]).is_dir():
+        raise llm.LLMError(f"The project folder is not there anymore: {info['cwd']}")
     planner = meta.get("kind") == "planner"
     settings = load_settings()
     course = chat_course(meta)
@@ -262,11 +271,14 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
         if not msgs or msgs[-1]["role"] != "user":
             raise ValueError("Nothing to retry.")
         user_msg = msgs[-1]
+        if (user_msg.get("via") or "codex") != provider:  # sent again to another assistant after the first one could not answer
+            user_msg["via"] = provider
+            chat._rewrite_transcript(cid, msgs)
     else:
         text = (body.get("text") or "").strip()
         atts = body.get("attachments") or []
         extra_text, images = expand_attachments(atts)
-        user_msg = {"role": "user", "content": text, "attachments": atts, "ts": time.time(), "image_paths": images,
+        user_msg = {"role": "user", "content": text, "attachments": atts, "ts": time.time(), "image_paths": images, "via": provider,
                     "model_content": (text + ("\n\n" + extra_text if extra_text else "")) or "(see the attached images)"}
         if body.get("steer"):
             user_msg["steer"] = True
@@ -277,33 +289,43 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
         meta.pop("last_error", None)
         save_meta(meta)
     images = user_msg.get("image_paths") or []
-    prior = [m for m in (load_messages(cid) if fresh else display_messages(cid, load_meta(cid))) if m is not user_msg and m.get("ts") != user_msg.get("ts")]
+    prior = [m for m in (display_messages(cid, load_meta(cid)) if meta.get("codex") else load_messages(cid)) if m is not user_msg and m.get("ts") != user_msg.get("ts")]
     # the Reviewer also sees screenshots sent in the last few messages (Codex itself remembers them)
     review_images = list(dict.fromkeys([p for m in prior[-6:] for p in (m.get("image_paths") or [])] + images))[-6:]
 
     header = PLANNER_HEADER.format(plan=plan_dir()) + "\n\n" + practice.planner_summary() if planner else TUTOR_HEADER
     mem_block, mem_hash = ("", link.get("memory_hash")) if planner else _memory_block({"codex": link}, course)
     ws_block, ws_hash = ("", "") if planner else _workspace_block(cid, {"codex": link})
-    prompt = header + mem_block + ws_block + (_project_block(meta) if fresh else "")
-    if user_msg.get("steer"):
+    unseen = handoff.missed(prior, provider, None if fresh else link)
+    context, folders = handoff.block(cid, unseen, fresh)
+    images = list(dict.fromkeys(handoff.images_of(unseen) + images))
+    folders += [str(plan_dir())] if planner else []
+    prompt = header + mem_block + ws_block + (_project_block(meta) if fresh and not unseen else "") + context
+    if user_msg.get("steer") and not unseen:
         prompt += "\n\n" + STEER_HEADER
     prompt += "\n\n---\n\n" + user_msg["model_content"]
 
     model, effort = link.get("model") or info.get("model"), link.get("effort") or info.get("effort")
     label = " · ".join(x for x in (model, effort) if x)
-    yield {"type": "status", "stage": "drafting", "detail": f"Codex is working in your chat ({label})"}
-    yield act("draft", f"Sending to your Codex chat ({label})")
+    yield {"type": "status", "stage": "drafting", "detail": f"{name} is working in your chat ({label})"}
+    yield act("draft", f"Sending to {name} ({label})" + (f", with the {len(unseen)} messages it has not seen" if unseen else ""))
 
     steps: list[dict] = []  # commands and edits, in order, for the Reviewer
     round_label = ["first draft"]
 
     async def run(prompt_text: str, stage: str, imgs: list[str]):
-        detail = "Codex is working"
-        async for kind, val in codexlink.run_turn_any(info, prompt_text, imgs, model, effort):
+        detail = f"{name} is working"
+        turn = (codexlink.run_turn_any(info, prompt_text, imgs, model, effort) if provider == "codex"
+                else agents.run_turn(provider, info, prompt_text, imgs, model, effort, folders))
+        async for kind, val in turn:
             if kind == "tick":
                 yield {"type": "status", "stage": stage, "detail": detail, "elapsed": val, "heartbeat": True}
             elif kind == "thread":  # saved at once, so a stopped or failed first answer continues in the same thread
                 m = load_meta(cid)
+                if provider != "codex":
+                    m.setdefault("agents", {})[provider] = {"id": val}
+                    save_meta(m)
+                    continue
                 m["codex"] = {"thread": val, "cwd": info["cwd"], "model": model, "effort": effort, "linked": m.get("created") or t0}
                 m.pop("project", None)
                 save_meta(m)
@@ -323,20 +345,37 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
             elif kind == "final":
                 yield ("result", val)
 
+    def remember(**values):
+        m = load_meta(cid)
+        own = handoff.link_of(m, provider)
+        if own is not None:
+            own.update(values)
+            save_meta(m)
+
     draft = ""
-    async for ev in run(prompt, "drafting", images):
-        if isinstance(ev, tuple):
-            draft = ev[1]
-        else:
-            yield ev
+    try:
+        async for ev in run(prompt, "drafting", images):
+            if isinstance(ev, tuple):
+                draft = ev[1]
+            else:
+                yield ev
+    except llm.LLMError as e:
+        if provider != "codex" and (fresh or agents.gone(e)):  # nothing was answered there: the next try starts over with the full chat
+            m = load_meta(cid)
+            (m.get("agents") or {}).pop(provider, None)
+            save_meta(m)
+        raise
+    except (asyncio.CancelledError, GeneratorExit):
+        remember(seen=user_msg["ts"])  # stopped by the student: the message did arrive
+        raise
+    remember(seen=user_msg["ts"], **({"context": info["context"]} if info.get("context") else {}))
     meta = load_meta(cid)
-    if meta.get("codex"):  # the chat may have been unlinked while Codex was answering: keep the answer anyway
+    if handoff.link_of(meta, provider) is not None:  # the chat may have been unlinked while Codex was answering: keep the answer anyway
         # after a compaction the thread may have lost them: send the style and preferences again next time
         compacted = any(a["kind"] == "compact" for a in activity)
-        meta["codex"]["memory_hash"] = None if compacted else mem_hash
-        meta["codex"]["workspace_hash"] = None if compacted else ws_hash
+        handoff.link_of(meta, provider).update(memory_hash=None if compacted else mem_hash, workspace_hash=None if compacted else ws_hash)
         save_meta(meta)
-    yield act("draft", f"Codex answered ({len(draft.split())} words)")
+    yield act("draft", f"{name} answered ({len(draft.split())} words)")
 
     review = {"enabled": bool(settings.get("review")) and not planner, "rounds": [], "student_note": ""}
     if not planner:
@@ -350,7 +389,7 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
 
         # rebuilt before every review round: it includes the revisions' steps and reads edited files as they are now
         def material() -> str:
-            return reviewer_material(steps, info, t0)
+            return reviewer_material(steps, info if provider == "codex" else None, t0)
         async for ev in review_loop(draft, user_msg, prior, material, review_images, course, settings, act, revise, review,
                                     used_tools=bool(steps)):
             if isinstance(ev, tuple):
@@ -359,12 +398,13 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
                 yield ev
 
     final = normalize_math(draft)
+    remember(seen=time.time())
     asst = {"role": "assistant", "content": final, "ts": time.time(), "review": review if not planner else None,
-            "activity": activity, "seconds": round(time.time() - t0), "via": "codex",
+            "activity": activity, "seconds": round(time.time() - t0), "via": provider, "model": label,
             "compacted": any(a["kind"] == "compact" for a in activity), "plan_link": planner or None,
             "usage": llm.usage_summary(usage)}
     if steps:
-        asst["source"] = reviewer_material(steps, info, t0)[:chat.SOURCE_KEEP]  # for the Notes reviewer
+        asst["source"] = reviewer_material(steps, info if provider == "codex" else None, t0)[:chat.SOURCE_KEEP]  # for the Notes reviewer
     touched = tutor_files(steps, info.get("cwd"))
     if touched["edited"] or touched["read"]:
         asst["tutor_files"] = touched  # the Notes agent reads these from the project when it writes about this answer

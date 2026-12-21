@@ -4,6 +4,8 @@ import { api, apiRetry } from '../api'
 import { FolderPicker, useToast } from '../components/ui'
 import ModelPicker, { modelLabel } from '../components/ModelPicker'
 import CodexStatus from '../components/CodexStatus'
+import useLimits from '../components/useLimits'
+import { PROVIDER_NAME, SUBSCRIPTIONS, leftText } from '../models'
 
 const ROLE_INFO = {
   planner: { label: 'Planner', hint: 'Builds and updates your study plan. Benefits from strong reasoning.' },
@@ -28,6 +30,7 @@ function Models({ settings, setSettings, save }) {
   const toast = useToast()
   const [catalog, setCatalog] = useState(null)
   const [testing, setTesting] = useState({})
+  const limits = useLimits()
   const [keys, setKeys] = useState({ openai: '', anthropic: '' })
   const loadCatalog = () => apiRetry('/api/models').then((r) => setCatalog(r.catalog)).catch(() => {})
   useEffect(() => { loadCatalog() }, [])
@@ -48,6 +51,11 @@ function Models({ settings, setSettings, save }) {
     }]))
     setSettings({ ...settings, roles }); save({ roles })
     toast({ kind: 'success', text: kind === 'same' ? `Every agent now uses ${modelLabel(catalog, base)} · ${base.effort}.` : 'Recommended: strong reasoning for Planner, Tutor and Reviewer; faster for background jobs.' })
+  }
+  const moveAll = async (provider) => {
+    setSettings(await api('/api/models/switch', { method: 'POST', body: { provider } }))
+    setTesting({})
+    toast({ kind: 'success', text: `Every agent now uses ${PROVIDER_NAME[provider]}. Moving back restores the models you had.` })
   }
   const test = async (role) => {
     setTesting((t) => ({ ...t, [role]: 'run' }))
@@ -77,6 +85,13 @@ function Models({ settings, setSettings, save }) {
             <button className="btn small ghost" onClick={() => preset('same')} title="Use the Tutor's model and reasoning for every agent">Same for all</button>
           </div>
         </div>
+        <div className="row wrap move-all">
+          <span className="small muted">Move every agent to</span>
+          {SUBSCRIPTIONS.filter((p) => catalog[p]?.status.ready).map((p) => {
+            const on = Object.values(settings.roles).every((r) => r.provider === p)
+            return <button key={p} className={`btn small ${on ? 'primary' : ''}`} aria-pressed={on} disabled={on} onClick={() => moveAll(p)}>{PROVIDER_NAME[p]}</button>
+          })}
+        </div>
         <div className="roles">
           {Object.keys(ROLE_INFO).map((role) => {
             const t = testing[role]
@@ -95,6 +110,12 @@ function Models({ settings, setSettings, save }) {
             )
           })}
         </div>
+        <label className="row wrap backup-row"><span className="small grow"><b>Backup for the helpers</b><br /><span className="muted">When a plan has nothing left, the Reviewer, notes and summaries continue with this one. Your chats never change on their own: they ask you.</span></span>
+          <select value={settings.backup || ''} onChange={(e) => { setSettings({ ...settings, backup: e.target.value }); save({ backup: e.target.value }) }} aria-label="Backup for the helpers">
+            <option value="">No backup</option>
+            {SUBSCRIPTIONS.filter((p) => catalog[p]?.status.ready).map((p) => <option key={p} value={p}>{PROVIDER_NAME[p]}</option>)}
+          </select>
+        </label>
       </section>
 
       <section className="card">
@@ -109,6 +130,11 @@ function Models({ settings, setSettings, save }) {
                 <b>{p.label}</b>
               </div>
               <div className="muted small">{p.status.ready ? `${p.models.length} models · ${p.source}` : p.status.detail}</div>
+              {(limits?.[id] || []).map((w) => (
+                <div key={w.label + (w.models || '')} className={`mp-left ${w.left <= 15 ? 'low' : ''}`}><span className="mp-bar"><span style={{ width: `${w.left}%` }} /></span>
+                  {w.models ? (w.models === 'gemini' ? 'Gemini: ' : 'Claude models: ') : ''}{leftText(w)}</div>
+              ))}
+              {id === 'antigravity' && p.status.ready && <div className="muted tiny">Google may use what you send to improve its products, depending on your Antigravity privacy settings.</div>}
               {(id === 'openai' || id === 'anthropic') && (
                 <div className="key-row">
                   <KeyRound size={14} className="muted" />
@@ -248,7 +274,6 @@ function Folders({ settings, save }) {
   const fields = [
     { key: 'materials_path', label: 'Materials folder', hint: 'Your course files. Only read, never changed.' },
     { key: 'notes_path', label: 'Notes folder', hint: 'Where notes and the study plan are written. Point it at an Obsidian vault if you like.' },
-    ...(settings.local_tools || []),
   ]
   return (
     <div className="card stack">

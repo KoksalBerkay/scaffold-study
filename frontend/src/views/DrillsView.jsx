@@ -1,0 +1,292 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Check, Database, GitBranch, Loader2, MessageSquare, Play, Plus, Sigma, Trash2, Workflow, X, Cpu } from 'lucide-react'
+import { api, apiRetry } from '../api'
+import Markdown from '../components/Markdown'
+import { OP, OPS, newStep, removeStep, tree } from '../drills/algebra'
+import { round } from '../drills/quick'
+import { LETTERS, letterForKey } from '../practice'
+import { Report, useRun, useSession } from './PracticeView'
+
+const DRILLS = [
+  { id: 'sql', icon: Database, course: 'Databases', title: 'Write SQL', about: 'Write the query. It runs on small tables you see and on 60 hidden sets, and shows which rows are wrong. It also notices a column missing from GROUP BY.' },
+  { id: 'algebra', icon: Workflow, course: 'Databases', title: 'Relational algebra', about: 'Build the expression step by step and see the rows after every step, and the tree you would draw in the exam.' },
+  { id: 'architecture', icon: Cpu, course: 'Computer Architecture', title: 'Short exam questions', about: '8 new questions each time: run-length encoding, pipeline cycles, cache TAG bits, 8086 registers, sequence detectors, Hamming distance.' },
+  { id: 'analysis', icon: Sigma, course: 'Analysis II', title: 'Quiz-part questions', about: '8 new questions each time: convergence sets with their ends, Fourier at a jump, poles and residues, flux, potentials, series.' },
+  { id: 'processes', icon: GitBranch, course: 'Operating Systems', title: 'fork, exec and semaphores', about: '8 new programs each time: how often is it printed, and which output is possible?' },
+]
+const QUESTIONS = 8
+
+const KEY = 'scaffold-drills'
+function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {} } catch (e) { return {} } }
+function store(patch) { try { localStorage.setItem(KEY, JSON.stringify({ ...load(), ...patch })) } catch (e) { /* private mode */ } }
+
+export default function DrillsView({ drill, onAsk }) {
+  const d = DRILLS.find((x) => x.id === drill)
+  return (
+    <div className="plan practice drills">
+      {!d ? <Overview /> : (
+        <>
+          <div className="page-head">
+            <div><a className="link small back-link" href="#/drills"><ArrowLeft size={13} /> Drills</a><h1>{d.title}</h1><p className="muted">{d.course}</p></div>
+          </div>
+          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
+        </>
+      )}
+    </div>
+  )
+}
+
+function Overview() {
+  const saved = load()
+  const state = (id) => {
+    if (id === 'sql' || id === 'algebra') { const n = Object.values(saved[id]?.done || {}).filter((x) => x === 'alone').length; return n ? `${n} solved alone` : '' }
+    const last = saved[id]?.last
+    return last ? `Last round: ${last.right} of ${last.of}` : ''
+  }
+  return (
+    <>
+      <div className="page-head"><div><h1>Drills</h1><p className="muted">Short exercises that check themselves at once, without a model or any usage. Good as a 10-minute warm-up before a task of the same course.</p></div></div>
+      <div className="drill-cards">
+        {DRILLS.map(({ id, icon: Icon, course, title, about }) => (
+          <a key={id} className="card drill-card" href={`#/drills/${id}`}>
+            <span className="muted small"><Icon size={15} /> {course}</span>
+            <h2>{title}</h2>
+            <p className="small">{about}</p>
+            <span className="drill-foot small"><span className="muted">{state(id)}</span><b>Start <ArrowRight size={13} /></b></span>
+          </a>
+        ))}
+      </div>
+    </>
+  )
+}
+
+/* ================= Generated questions ================= */
+
+function Quick({ drill, onAsk }) {
+  const [n, setN] = useState(0)
+  return <QuickRound key={n} drill={drill} onAsk={onAsk} onAgain={() => setN(n + 1)} />
+}
+
+function QuickRound({ drill, onAsk, onAgain }) {
+  const questions = useMemo(() => round(drill.id, QUESTIONS), []) // eslint-disable-line
+  const session = useSession('quiz', `${drill.course} drill`)
+  const [, run] = useRun()
+  const [i, setI] = useState(0)
+  const [chosen, setChosen] = useState(null) // an index, or -1 for "I don't know"
+  const [entry, setEntry] = useState(null)
+  const right = useRef(0)
+  const missed = useRef([])
+  const q = questions[i]
+
+  const answer = (k) => {
+    if (chosen !== null) return
+    setChosen(k)
+    session.count(k < 0 ? 'blank' : k === q.answer ? 'correct' : 'wrong')
+    if (k === q.answer) right.current++
+    else if (!missed.current.includes(q.skill)) missed.current.push(q.skill)
+  }
+  const next = () => {
+    if (i + 1 < questions.length) { setI(i + 1); setChosen(null); return }
+    store({ [drill.id]: { last: { right: right.current, of: questions.length } } })
+    run(async () => setEntry(await session.save()))
+  }
+  useEffect(() => {
+    if (entry) return undefined
+    const on = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
+      const l = letterForKey(e.key, q.options.length)
+      if (l && chosen === null) answer(LETTERS.indexOf(l))
+      if (e.key === 'Enter' && chosen !== null && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'A') next()
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  })
+  if (entry) return <Report entry={entry} missed={missed.current} onClose={() => { window.location.hash = '/drills' }}><button className="btn" onClick={onAgain}>Another round</button></Report>
+  const ask = () => onAsk(`I got this drill question wrong or did not know it.\n\n${q.text}${q.code ? `\n\n\`\`\`\n${q.code}\n\`\`\`` : ''}\n\n${q.options.map((o, k) => `${LETTERS[k]}) ${o}`).join('\n')}\n\nThe right answer is ${LETTERS[q.answer]}${chosen >= 0 && chosen !== q.answer ? ` and I chose ${LETTERS[chosen]}` : ''}. Explain the idea I am missing, then give me a similar one to try.`, { title: q.skill })
+  return (
+    <div className="card stack practice-card">
+      <div className="row between small muted"><span>{q.skill}</span><span>{i + 1} of {questions.length}</span></div>
+      <Markdown source={q.text} className="quiz-text" />
+      {q.code && <pre className="drill-code">{q.code}</pre>}
+      <div className="quiz-options">
+        {q.options.map((o, k) => (
+          <button key={k} className={`quiz-option ${chosen !== null && k === q.answer ? 'right' : chosen === k ? 'wrong' : ''}`} disabled={chosen !== null} onClick={() => answer(k)}>
+            <b>{LETTERS[k]}</b><Markdown source={o} className="inline-md" />
+          </button>
+        ))}
+      </div>
+      {chosen === null
+        ? <div className="row"><button className="btn ghost small" onClick={() => answer(-1)}>I don't know</button><span className="muted tiny">Keys A–{LETTERS[q.options.length - 1]} also work.</span></div>
+        : (
+          <div className="stack" aria-live="polite">
+            <b className={chosen === q.answer ? 'ok' : ''}>{chosen === q.answer ? 'Correct' : `The answer is ${LETTERS[q.answer]}`}</b>
+            <Markdown source={q.why} />
+            <div className="row">
+              <button className="btn primary" autoFocus onClick={next}>{i + 1 < questions.length ? 'Next' : 'Finish'} <ArrowRight size={14} /></button>
+              {chosen !== q.answer && <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>}
+            </div>
+          </div>
+        )}
+    </div>
+  )
+}
+
+/* ================= SQL and relational algebra ================= */
+
+function Tasks({ kind, onAsk }) {
+  const [tasks, setTasks] = useState(null)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(() => ({ done: {}, drafts: {}, ...load()[kind] }))
+  const [id, setId] = useState(null)
+  const session = useSession('practice', kind === 'sql' ? 'Databases drill: SQL' : 'Databases drill: relational algebra')
+  useEffect(() => {
+    apiRetry('/api/drills').then((r) => { setTasks(r[kind]); setId((r[kind].find((t) => !saved.done[t.id]) || r[kind][0]).id) }).catch((e) => setError(e.message))
+  }, []) // eslint-disable-line
+  const save = (patch) => setSaved((s) => { const next = { ...s, ...patch(s) }; store({ [kind]: next }); return next })
+  if (error) return <div className="card">{error}</div>
+  if (!tasks) return <div className="muted"><Loader2 size={15} className="spin" /> Loading…</div>
+  const at = tasks.findIndex((t) => t.id === id), task = tasks[at]
+  const solved = (how) => {
+    if (!saved.done[id] || (how === 'alone' && saved.done[id] !== 'alone')) session.count(how === 'alone' ? 'independent' : 'guided')
+    save((s) => ({ done: { ...s.done, [id]: s.done[id] === 'alone' ? 'alone' : how } }))
+  }
+  return (
+    <>
+      <div className="drill-list" role="group" aria-label="Exercises">
+        {tasks.map((t, k) => (
+          <button key={t.id} className={`chip ${t.id === id ? 'on' : ''}`} aria-pressed={t.id === id} onClick={() => setId(t.id)}>
+            {saved.done[t.id] ? <Check size={12} className={saved.done[t.id] === 'alone' ? 'ok' : 'muted'} /> : <span className="muted">{k + 1}</span>} {t.skill}
+          </button>
+        ))}
+      </div>
+      <Task key={id} kind={kind} task={task} draft={saved.drafts[id]} onAsk={onAsk} onSolved={solved}
+        onDraft={(x) => save((s) => ({ drafts: { ...s.drafts, [id]: x } }))}
+        onNext={at + 1 < tasks.length ? () => setId(tasks[at + 1].id) : null} />
+    </>
+  )
+}
+
+function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
+  const algebra = kind === 'algebra'
+  const [value, setValue] = useState(draft ?? (algebra ? [] : ''))
+  const [result, setResult] = useState(null)
+  const [solution, setSolution] = useState(null)
+  const [busy, run] = useRun()
+  const change = (v) => { setValue(v); onDraft(v) }
+  const check = () => run(async () => {
+    const r = await api('/api/drills/check', { method: 'POST', body: { id: task.id, [algebra ? 'steps' : 'sql']: value } })
+    setResult(r)
+    if (r.ok) onSolved(solution ? 'helped' : 'alone')
+  })
+  const show = () => run(async () => setSolution(await api(`/api/drills/${task.id}/solution`)))
+  const written = algebra ? value.map((s, i) => `T${i + 1} = ${describe(s)}`).join('\n') : value
+  const ask = () => onAsk(`I am stuck on this Databases drill (${algebra ? 'relational algebra' : 'SQL'}).\n\n${task.text}\n\nTables: ${task.tables.map((t) => `${t.name}(${t.columns.join(', ')})`).join('; ')}\n\nMy answer so far:\n\n\`\`\`${algebra ? '' : 'sql'}\n${written || '(nothing yet)'}\n\`\`\`${result && !result.ok ? `\n\nThe check says: ${result.error || result.message}` : ''}\n\nDon't show me the solution. Help me find the next step.`, { title: `${algebra ? 'Algebra' : 'SQL'}: ${task.skill}` })
+  return (
+    <div className="drill-task">
+      <div className="card stack">
+        <p className="quiz-text">{task.text}</p>
+        <div className="muted small">Columns: {task.columns}</div>
+        {algebra
+          ? <Steps steps={value} tables={task.tables.map((t) => t.name)} results={result?.steps} onChange={change} />
+          : <textarea className="drill-sql" rows={9} value={value} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label="Your query" placeholder={'SELECT …\nFROM …'}
+              onChange={(e) => change(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); check() } }} />}
+        <div className="row wrap">
+          <button className="btn primary" disabled={busy || !value.length} onClick={check}><Play size={14} /> Check</button>
+          <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>
+          {!solution && <button className="btn ghost" disabled={busy} onClick={show}>Show the solution</button>}
+        </div>
+        {result && <Result r={result} onNext={onNext} />}
+        {solution && (
+          <div className="drill-solution stack">
+            <b>One solution</b>
+            {algebra ? <><Tree node={tree(solution.steps)} /><pre className="drill-code">{solution.steps.map((s, i) => `T${i + 1} = ${describe(s)}`).join('\n')}</pre></> : <pre className="drill-code">{solution.sql}</pre>}
+            <p className="small">{solution.why}</p>
+          </div>
+        )}
+      </div>
+      <div className="drill-tables">{task.tables.map((t) => <Table key={t.name} {...t} />)}</div>
+    </div>
+  )
+}
+
+function Result({ r, onNext }) {
+  if (r.error) return <div className="drill-result bad" role="status">{r.error}</div>
+  return (
+    <div className="stack" role="status">
+      <div className={`drill-result ${r.ok ? 'good' : r.warnings.length ? 'warn' : 'bad'}`}>
+        <span>{r.ok ? <Check size={15} /> : <X size={15} />} {r.message}</span>
+        {r.warnings.map((w) => <div key={w} className="small">{w}</div>)}
+        {r.ok && onNext && <button className="btn small primary" onClick={onNext}>Next exercise <ArrowRight size={13} /></button>}
+      </div>
+      {r.tables && <div className="drill-counter">{r.tables.map((t) => <Table key={t.name} {...t} />)}</div>}
+      <div className="drill-counter">
+        <Table name={r.tables ? 'Your result on these' : 'Your result'} columns={r.columns} rows={r.result || r.rows} extra={r.repeats ? [] : r.extra} />
+        {r.missing?.length > 0 && <Table name="Missing rows" columns={r.columns} rows={r.missing} />}
+      </div>
+    </div>
+  )
+}
+
+const SHOWN = 12
+function Table({ name, columns, rows, keys = 0, extra = [] }) {
+  const wrong = new Set(extra.map((r) => JSON.stringify(r)))
+  return (
+    <div className="drill-table">
+      <table>
+        <caption>{name} <span className="muted">· {rows.length} row{rows.length === 1 ? '' : 's'}{wrong.size ? `, ${wrong.size} wrong` : ''}</span></caption>
+        <thead><tr>{columns.map((c, i) => <th key={i}>{i < keys ? <u>{c}</u> : c}</th>)}</tr></thead>
+        <tbody>{rows.slice(0, SHOWN * 2).map((r, i) => <tr key={i} className={wrong.has(JSON.stringify(r)) ? 'wrong' : ''}>{r.map((v, k) => <td key={k}>{v === null ? 'NULL' : typeof v === 'number' ? Math.round(v * 100) / 100 : v}</td>)}</tr>)}</tbody>
+      </table>
+      {rows.length > SHOWN * 2 && <div className="muted tiny">and {rows.length - SHOWN * 2} more</div>}
+    </div>
+  )
+}
+
+function describe(s) {
+  const op = OP[s.op], side = (n, as) => (as ? `${n} as ${as}` : n)
+  const arg = op.arg ? ` [${s.arg}]` : ''
+  return op.two ? `${side(s.a, s.a_as)} ${op.sign}${arg} ${side(s.b, s.b_as)}` : `${op.sign}${arg} (${side(s.a, s.a_as)})`
+}
+
+function Steps({ steps, tables, results, onChange }) {
+  const set = (i, patch) => onChange(steps.map((s, k) => (k === i ? { ...s, ...patch } : s)))
+  const source = (i, side, s) => (
+    <span className="drill-source">
+      <select value={s[side]} aria-label={side === 'a' ? 'From' : 'And'} onChange={(e) => set(i, { [side]: e.target.value })}>
+        {[...tables, ...steps.slice(0, i).map((_, k) => `T${k + 1}`)].map((t) => <option key={t}>{t}</option>)}
+      </select>
+      <input className="drill-as" value={s[`${side}_as`]} placeholder="as…" aria-label="New name (optional)" title="A new name, needed when a table is joined with itself" onChange={(e) => set(i, { [`${side}_as`]: e.target.value })} />
+    </span>
+  )
+  return (
+    <div className="stack">
+      {steps.map((s, i) => {
+        const op = OP[s.op]
+        return (
+          <div key={i} className="drill-step">
+            <b className="mono">T{i + 1}</b>
+            <div className="drill-step-body">
+              {source(i, 'a', s)}
+              <select className="drill-op" value={s.op} aria-label="Operator" onChange={(e) => set(i, { op: e.target.value })}>{OPS.map((o) => <option key={o.id} value={o.id}>{o.sign} {o.name}</option>)}</select>
+              {op.two && source(i, 'b', s)}
+              {op.arg && <input className="mono grow" value={s.arg} placeholder={op.arg} aria-label="Condition or attributes" spellCheck={false} autoCapitalize="off" onChange={(e) => set(i, { arg: e.target.value })} />}
+            </div>
+            {results?.[i] && <span className="muted tiny" title={results[i].columns.join(', ')}>{results[i].rows.length} rows</span>}
+            <button className="icon-btn" aria-label={`Remove step T${i + 1}`} onClick={() => onChange(removeStep(steps, i))}><Trash2 size={14} /></button>
+          </div>
+        )
+      })}
+      <div><button className="btn small" onClick={() => onChange([...steps, newStep(steps, tables)])}><Plus size={13} /> {steps.length ? 'Add a step' : 'Add the first step'}</button></div>
+      {steps.length > 0 && <details><summary className="muted small">The tree, as you would draw it</summary><Tree node={tree(steps)} /></details>}
+    </div>
+  )
+}
+
+function Tree({ node }) {
+  return (
+    <div className="drill-tree">
+      <div className="drill-node">{node.sign && <b>{node.sign}</b>} <span className="mono">{node.label}</span></div>
+      {node.children.length > 0 && <div className="drill-branches">{node.children.map((c, i) => <Tree key={i} node={c} />)}</div>}
+    </div>
+  )
+}

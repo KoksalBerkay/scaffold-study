@@ -1,7 +1,7 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   CalendarCheck, MessageSquarePlus, NotebookText, Settings, GraduationCap, Menu, X, MessageSquare, PanelLeftClose,
-  PanelLeftOpen, Target, Wrench,
+  PanelLeftOpen, Target, Dumbbell,
 } from 'lucide-react'
 import { api, apiRetry, isBusy } from './api'
 import { useAppearance } from './appearance'
@@ -13,18 +13,8 @@ import SettingsView from './views/SettingsView'
 import NotesView from './views/NotesView'
 import ChatView from './views/ChatView'
 import PracticeView from './views/PracticeView'
+import DrillsView from './views/DrillsView'
 import SoloView, { startSolo } from './views/SoloView'
-
-/** A window opened before a rebuild asks for a file that is gone: offer a reload instead of a blank page. */
-const ToolsMissing = () => (
-  <div className="center-col"><div className="card stack"><span>The tools could not be loaded.</span><button className="btn primary" onClick={() => window.location.reload()}>Reload</button></div></div>
-)
-const localToolLoaders = import.meta.glob('./local-tools/index.jsx')
-const loadLocalTools = localToolLoaders['./local-tools/index.jsx']
-const hasLocalTools = !!loadLocalTools
-const ToolsView = lazy(() => loadLocalTools
-  ? loadLocalTools().catch(() => ({ default: ToolsMissing }))
-  : Promise.resolve({ default: ToolsMissing }))
 
 /** The sidebar collapsed to an icon rail (saved). Cmd+\ (Ctrl+\ elsewhere) toggles it. */
 function useRail() {
@@ -45,7 +35,7 @@ const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgen
 function readRoute() {
   const h = window.location.hash.replace(/^#\/?/, '')
   const [view, ...rest] = h.split('/')
-  if (view === 'tools' && !hasLocalTools) return { view: 'plan', arg: '' }
+  if (view === 'tools') return { view: 'drills', arg: '' } // old links
   return { view: view || 'plan', arg: decodeURIComponent(rest.join('/')) }
 }
 
@@ -145,7 +135,7 @@ function Shell() {
         <button className={`icon-btn rail-btn ${route.view === 'plan' ? 'on' : ''}`} onClick={() => go('plan')} title="Study plan" aria-label="Study plan"><CalendarCheck size={18} /></button>
         <button className={`icon-btn rail-btn ${route.view === 'planchat' ? 'on' : ''}`} onClick={() => go('planchat')} title="Planner chat" aria-label="Planner chat"><MessageSquare size={17} /></button>
         <button className={`icon-btn rail-btn ${route.view === 'practice' ? 'on' : ''}`} onClick={() => go('practice')} title="Practice" aria-label="Practice"><Target size={18} /></button>
-        {hasLocalTools && <button className={`icon-btn rail-btn ${route.view === 'tools' ? 'on' : ''}`} onClick={() => go('tools')} title="Interactive tools" aria-label="Interactive tools"><Wrench size={17} /></button>}
+        <button className={`icon-btn rail-btn ${route.view === 'drills' ? 'on' : ''}`} onClick={() => go('drills')} title="Drills" aria-label="Drills"><Dumbbell size={17} /></button>
         <button className={`icon-btn rail-btn ${route.view === 'notes' ? 'on' : ''}`} onClick={() => go('notes')} title="Notes" aria-label="Notes"><NotebookText size={18} /></button>
         <div className="grow" />
         {rail && <Appearance value={look} onChange={setLook} rail />}
@@ -162,7 +152,7 @@ function Shell() {
           <button className={route.view === 'plan' ? 'on' : ''} onClick={() => go('plan')}><CalendarCheck size={17} /> Study plan</button>
           <button className={`sub ${route.view === 'planchat' ? 'on' : ''}`} onClick={() => go('planchat')}><MessageSquare size={15} /> Planner chat</button>
           <button className={route.view === 'practice' ? 'on' : ''} onClick={() => go('practice')}><Target size={17} /> Practice</button>
-          {hasLocalTools && <button className={route.view === 'tools' ? 'on' : ''} onClick={() => go('tools')}><Wrench size={16} /> Interactive tools</button>}
+          <button className={route.view === 'drills' ? 'on' : ''} onClick={() => go('drills')}><Dumbbell size={17} /> Drills</button>
           <button className={route.view === 'notes' ? 'on' : ''} onClick={() => go('notes')}><NotebookText size={17} /> Notes</button>
         </nav>
         <ChatSidebar
@@ -185,7 +175,7 @@ function Shell() {
         {route.view === 'plan' && <PlanView onStudy={studyTask} onSolo={soloTask} />}
         {route.view === 'solo' && <SoloView onAsk={newChat} />}
         {route.view === 'practice' && <PracticeView tab={route.arg} onAsk={newChat} />}
-        {hasLocalTools && route.view === 'tools' && <Suspense fallback={<div className="center muted">Loading…</div>}><ToolsView tool={route.arg} /></Suspense>}
+        {route.view === 'drills' && <DrillsView key={route.arg} drill={route.arg} onAsk={newChat} />}
         {route.view === 'notes' && <NotesView initial={route.arg} />}
         {route.view === 'settings' && <SettingsView section={route.arg} onSaved={setModels} />}
         {route.view === 'planchat' && <ChatView key="studyplanner" chatId="studyplanner" onChanged={loadChats} />}

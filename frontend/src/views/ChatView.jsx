@@ -5,10 +5,12 @@ import {
   CornerDownRight, Clock3, Layers, Terminal, NotebookPen, MessageSquareReply,
   Undo2, Copy, Pencil, RotateCcw, PanelRight,
 } from 'lucide-react'
-import { api, follow, setBusy as markBusy, upload } from '../api'
+import { api, apiRetry, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
 import { FolderPicker, Modal, Pitch, useToast } from '../components/ui'
-import ModelPicker from '../components/ModelPicker'
+import ModelPicker, { modelLabel } from '../components/ModelPicker'
+import useLimits from '../components/useLimits'
+import { PROVIDER_NAME, SUBSCRIPTIONS, alternatives, chatModel, inProject, isLimit } from '../models'
 import ExerciseWorkspace from '../components/ExerciseWorkspace'
 import CodexStatus from '../components/CodexStatus'
 import { hasContent, newerWorkspace, panelOpen, uncovered } from '../workspace'
@@ -94,12 +96,12 @@ const PLANNER_STAGES = [
   { id: 'drafting', label: 'Planner is thinking' },
 ]
 
-function Pending({ stage, elapsed, detail, rounds, activity = [], reconnecting, kind, steering, codex }) {
+function Pending({ stage, elapsed, detail, rounds, activity = [], reconnecting, kind, steering, assistant }) {
   const order = ['context', 'drafting', 'tool', 'reviewing', 'revising', 'building', 'compacting']
   const idx = order.indexOf(stage)
-  const steps = stage === 'compacting' ? [{ id: 'compacting', label: codex ? 'Codex is compacting this chat' : 'Summarizing the conversation' }]
-    : codex
-    ? [{ id: 'drafting', label: kind === 'planner' ? 'Codex is working on your plan' : 'Codex is working in your chat' },
+  const steps = stage === 'compacting' ? [{ id: 'compacting', label: assistant ? `${assistant} is compacting this chat` : 'Summarizing the conversation' }]
+    : assistant
+    ? [{ id: 'drafting', label: kind === 'planner' ? `${assistant} is working on your plan` : `${assistant} is working in your chat` },
       ...(kind === 'planner' ? [] : [{ id: 'reviewing', label: 'Reviewer is checking' }])]
     : kind === 'planner' ? [...PLANNER_STAGES] : [...STAGES]
   if (kind === 'planner' && stage === 'building') steps.push({ id: 'building', label: 'Writing your plan files (this takes a few minutes)' })
@@ -462,7 +464,7 @@ function HowMade({ m }) {
   if (!m.activity?.length) return null
   return (
     <div className="howmade">
-      <button className="link small" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'How this answer was made'}{m.seconds ? ` · ${m.seconds}s` : ''}</button>
+      <button className="link small" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'How this answer was made'}{m.seconds ? ` · ${m.seconds}s` : ''}{m.model ? ` · ${m.model}` : ''}</button>
       {open && <ActivityList items={m.activity} />}
       {open && m.usage?.calls > 0 && (
         <div className="tiny muted usage-line" title="Tokens sent to and received from the model for this answer. Cached tokens were reused from earlier calls and cost much less.">
@@ -470,6 +472,28 @@ function HowMade({ m }) {
         </div>
       )}
     </div>
+  )
+}
+
+/** A plan has nothing left: continue the same answer with another one. */
+function ContinueWith({ from, catalog, onPick, onRetry }) {
+  const limits = useLimits()
+  const [all, setAll] = useState(true)
+  const options = alternatives(catalog, limits, from)
+  if (!limits || !catalog) return <span className="small"><Loader2 size={12} className="spin" /> Checking what your other plans have left…</span> // the order depends on it
+  return (
+    <>
+      <div className="row wrap">
+        {options.map((c, i) => (
+          <button key={c.provider + c.model} className={`btn small ${i ? '' : 'primary'}`} onClick={() => onPick({ provider: c.provider, model: c.model, effort: c.effort }, all)}>
+            Continue with {modelLabel(catalog, c)}{c.provider === 'antigravity' ? ' (Antigravity)' : ''}{c.left != null ? ` · ${c.left}% left` : ''}</button>
+        ))}
+        <button className="btn ghost small" onClick={onRetry}>Try again</button>
+      </div>
+      {options.length > 0
+        ? <label className="check-row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Also move the Reviewer, notes, planner and new chats there</label>
+        : <span className="small">No other plan is ready. Connect one in <a href="#/settings/models">Settings</a>.</span>}
+    </>
   )
 }
 
@@ -569,7 +593,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   }, [chatId]) // eslint-disable-line
 
   const [catalog, setCatalog] = useState(null)
-  useEffect(() => { api('/api/settings').then(setSettings); api('/api/models').then((r) => setCatalog(r.catalog)).catch(() => {}) }, [])
+  useEffect(() => { apiRetry('/api/settings').then(setSettings).catch(() => {}); apiRetry('/api/models').then((r) => setCatalog(r.catalog)).catch(() => {}) }, [])
   useEffect(() => {
     load().then((c) => {
       if (c.running) { track(); return }
@@ -773,9 +797,24 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     if (r.steered) setBusy((b) => (b ? { ...b, steering: 'your queued message' } : b))
     else if (!busy) track()
   }
-  const setCodexModel = async (cfg) => {
-    const meta = await api(`/api/chats/${chatId}/codex`, { method: 'POST', body: { model: cfg.model, effort: cfg.effort } })
-    setChat(meta)
+  // who answers next in this chat; the conversation goes along
+  const chooseModel = async (cfg) => {
+    const before = chatModel(chat, settings?.roles?.tutor)?.provider
+    try {
+      setChat(await api(`/api/chats/${chatId}/model`, { method: 'PUT', body: cfg }))
+      if (cfg.provider && cfg.provider !== before) toast({ kind: 'success', text: `${PROVIDER_NAME[cfg.provider]} answers from your next message on. It gets the whole conversation.` })
+    } catch (e) { toast({ kind: 'error', text: e.message }); throw e }
+  }
+  const useEverywhere = async () => {
+    setSettings(await api('/api/settings', { method: 'PUT', body: { roles: { tutor: chatModel(chat, settings.roles.tutor) } } }))
+    toast({ kind: 'success', text: 'New chats start with this model too.' })
+  }
+  const continueWith = async (cfg, everything) => {
+    try {
+      await chooseModel(cfg)
+      if (everything && cfg.provider !== settings.roles.tutor.provider) setSettings(await api('/api/models/switch', { method: 'POST', body: { provider: cfg.provider } }))
+      await retry()
+    } catch (e) { toast({ kind: 'error', text: e.message }) }
   }
 
   // edit a sent message (text) or send it again (text null): the chat goes back to just before it
@@ -841,6 +880,17 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   const needFolder = chat?.kind === 'planner' && settings && !settings.materials_path
   const tutor = settings?.roles?.tutor
   const showWs = !!chat && chat.kind !== 'planner' && wsOpen
+  const project = inProject(chat)
+  const answering = settings && chatModel(chat, tutor)
+  const assistant = project && answering ? (answering.provider === 'codex' ? 'Codex' : PROVIDER_NAME[answering.provider]) : ''
+  // a project chat needs an assistant that can open its folder; providers that are not set up stay in Settings
+  const usable = catalog && answering && Object.fromEntries(Object.entries(catalog).filter(([id, p]) =>
+    id === answering.provider || (p.status?.ready && (!project || SUBSCRIPTIONS.includes(id)))))
+  const sameAsNew = answering && tutor && ['provider', 'model', 'effort'].every((k) => (answering[k] || '') === (tutor[k] || ''))
+  const chatPicker = usable && (
+    <ModelPicker compact catalog={usable} value={answering} align="right" onChange={(cfg) => chooseModel(cfg).catch(() => {})}
+      footer={<div className="mp-foot tiny muted"><span>For this chat only.</span>{!sameAsNew && chat?.kind !== 'planner' && <button className="link small" onClick={useEverywhere}>Use for new chats too</button>}</div>} />
+  )
 
   return (
     <div className="chat-layout">
@@ -853,16 +903,14 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
           <h2>{chat?.title || 'New chat'}</h2>
           {chat?.task && <span className="task-chip"><CalendarCheck size={13} /> From your plan</span>}
           {chat?.badge && <span className={`chat-badge ${/on$/.test(chat.badge) ? 'on' : ''}`}>Test run · {chat.badge}</span>}
-          {chat?.codex && <span className="codex-chip" title={`Linked to your Codex chat (folder: ${chat.codex.cwd}). The model here is used when Scaffold runs the chat; while the chat is open in the Codex app, the model selected there is used instead.`}><Terminal size={12} /> Codex chat</span>}
+          {chat?.codex && <span className="codex-chip" title={`Linked to your Codex chat (folder: ${chat.codex.cwd}). While it is open in the Codex app, the model selected there is used instead of the one here.`}><Terminal size={12} /> Codex chat</span>}
           <ContextMeter ctx={ctx} />
           <CodexStatus />
         </div>
         {settings && chat?.kind === 'planner' && (
           <div className="chat-toggles">
-            {catalog && chat?.codex && (
-              <ModelPicker compact catalog={{ codex: catalog.codex }} value={{ provider: 'codex', model: chat.codex.model, effort: chat.codex.effort }} align="right" onChange={setCodexModel} />
-            )}
-            {catalog && !chat?.codex && settings.roles?.planner && (
+            {project && chatPicker}
+            {catalog && !project && settings.roles?.planner && (
               <ModelPicker compact catalog={catalog} value={settings.roles.planner} align="right"
                 onChange={async (cfg) => { const s2 = await api('/api/settings', { method: 'PUT', body: { roles: { planner: cfg } } }); setSettings(s2) }} />
             )}
@@ -879,13 +927,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             <button className={`toggle ${settings.auto_notes ? 'on' : ''}`} onClick={() => toggleSetting('auto_notes')} title={autoNotesHere ? 'Write notes automatically' : 'Labs and exam projects get no automatic notes. /notes still works, and Settings can turn them on.'}>
               <BookOpen size={14} /> Auto-notes {!settings.auto_notes ? 'off' : autoNotesHere ? 'on' : 'off for projects'}
             </button>
-            {catalog && chat?.codex && (
-              <ModelPicker compact catalog={{ codex: catalog.codex }} value={{ provider: 'codex', model: chat.codex.model, effort: chat.codex.effort }} align="right" onChange={setCodexModel} />
-            )}
-            {tutor && catalog && !chat?.codex && (
-              <ModelPicker compact catalog={catalog} value={tutor} align="right"
-                onChange={async (cfg) => { const s = await api('/api/settings', { method: 'PUT', body: { roles: { tutor: cfg } } }); setSettings(s) }} />
-            )}
+            {chatPicker}
           </div>
         )}
       </header>
@@ -913,15 +955,17 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
           locked={!!busy || queue.length > 0} onRewind={onRewind} onEditStart={onEditStart} />
         {cards.filter((c) => !messages.some((m) => m.ts === c.msg_ts)).map((c) => <NotesCard key={c.id} card={c} chatId={chatId} onUpdate={upsertCard}
           onDismiss={c.from_removed ? () => dismissCard(c.id) : null} />)}
-        {busy && <Pending {...busy} kind={chat?.kind} codex={!!chat?.codex} />}
+        {busy && <Pending {...busy} kind={chat?.kind} assistant={assistant} />}
         {!busy && failed && (
           <div className="msg assistant">
             <div className="avatar warn-av"><Sparkles size={15} /></div>
             <div className="bubble failed">
               <b>The tutor didn't finish this answer.</b>
               <span className="muted small">{failed}</span>
-              <div className="row"><button className="btn primary small" onClick={retry}>Try again</button>
-                <a className="btn ghost small" href="#/settings/models">Check models</a></div>
+              {isLimit(failed) && answering
+                ? <ContinueWith from={answering} catalog={catalog} onPick={continueWith} onRetry={retry} />
+                : <div className="row"><button className="btn primary small" onClick={retry}>Try again</button>
+                  <a className="btn ghost small" href="#/settings/models">Check models</a></div>}
             </div>
           </div>
         )}
@@ -976,7 +1020,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             </div>
             <div className="composer-status">
               {busy
-                ? <><span className="live-dot" /> {chat?.codex ? 'Codex is answering' : chat?.kind === 'planner' ? 'The planner is working' : 'The tutor is answering'} · <kbd>↵</kbd> queue · <kbd>⌘↵</kbd> steer</>
+                ? <><span className="live-dot" /> {assistant ? `${assistant} is answering` : chat?.kind === 'planner' ? 'The planner is working' : 'The tutor is answering'} · <kbd>↵</kbd> queue · <kbd>⌘↵</kbd> steer</>
                 : text ? <><kbd>⇧↵</kbd> new line</>
                   : <><kbd>/</kbd> commands · paste or drop screenshots</>}
             </div>

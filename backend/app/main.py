@@ -11,14 +11,13 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import llm, materials, planner
+from . import agents, llm, materials, planner
 from .config import (PROMPT_NAMES, ROOT, WORKSPACE, course_memory_path, default_prompt, get_course_memory,
                      get_memory, get_prompt, list_course_memories, load_settings, memory_path, notes_dir,
                      prompt_path, save_settings, write_atomic)
 from .files import note_target, notes_tree
 
 app = FastAPI(title="Scaffold")
-local_tools = None  # Optional trusted Python module beside main.py; workspace files are never imported.
 # only requests addressed to this computer: a web page that rebinds its own domain to 127.0.0.1 is refused
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -69,7 +68,6 @@ def get_settings():
     for p in ("openai", "anthropic"):
         s["providers"][p]["api_key"] = _mask(s["providers"][p].get("api_key", ""))
     s["notes_path_effective"] = str(notes_dir())
-    s["local_tools"] = local_tools.get_settings() if local_tools is not None else []
     return s
 
 
@@ -81,7 +79,6 @@ def put_settings(body: dict = Body(...)):
         if new is None or "…" in new or new == "•••":
             body.setdefault("providers", {}).setdefault(p, {})["api_key"] = cur["providers"][p].get("api_key", "")
     body.pop("notes_path_effective", None)
-    body.pop("local_tools", None)
     # a save may carry only what changed: merge it into the current settings instead of replacing whole groups
     if isinstance(body.get("roles"), dict):
         body["roles"] = {**cur["roles"], **body["roles"]}
@@ -100,11 +97,31 @@ async def models():
 async def test_model(body: dict = Body(...)):
     role = body.get("role", "tutor")
     try:
-        out = await llm.complete(role, "You are a connection test. Reply with exactly: ready",
-                                 [{"role": "user", "content": "ping"}])
+        cfg = load_settings()["roles"][role if role in load_settings()["roles"] else "tutor"]
+        out = await llm._complete({**cfg, "_role": role}, "You are a connection test. Reply with exactly: ready",  # never the backup
+                                  [{"role": "user", "content": "ping"}])
         return {"ok": True, "reply": out[:200]}
     except llm.LLMError as e:
         return {"ok": False, "reply": str(e)}
+
+
+@app.get("/api/limits")
+async def usage_limits(fresh: bool = False):
+    """What is left of each subscription: {provider: [{"label", "left" (percent), "resets" (timestamp), …}]}."""
+    return await agents.limits(fresh)
+
+
+@app.post("/api/models/switch")
+async def switch_all(body: dict = Body(...)):
+    """Move every agent to one provider: to the models it had there last time, otherwise to a sensible set."""
+    provider = body.get("provider")
+    if provider not in llm.PRESETS:
+        raise HTTPException(400, "Choose ChatGPT, Claude or Antigravity.")
+    s = load_settings()
+    sets = {**s.get("role_sets", {}), s["roles"]["tutor"]["provider"]: s["roles"]}
+    roles = {r: await llm.with_quota((sets.get(provider) or {}).get(r) or llm.preset(provider, r)) for r in s["roles"]}
+    save_settings({**s, "roles": roles, "role_sets": sets})
+    return get_settings()
 
 
 @app.get("/api/version")
@@ -300,9 +317,7 @@ def note_write(body: dict = Body(...)):
 
 
 # ---------------- chats (added in chat.py) ----------------
-from . import codexchat, codexpool, notesagent, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
-if Path(__file__).with_name("_local_tools.py").is_file():
-    from . import _local_tools as local_tools  # noqa: E402,F401  (trusted sibling module only)
+from . import codexchat, codexpool, drills, notesagent, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
 from .chat import broadcast, router as chat_router  # noqa: E402
 app.include_router(chat_router)
 

@@ -30,13 +30,13 @@
 | **Solo and practice** | Work alone with a timer and an answer box. Help stays closed until you hand in or press “I'm stuck”; then the tutor marks every part and names the type of mistake. Revisit skills from your chats, retry questions you lost points on in graded exams, and run timed exams with a penalty for wrong answers. A later independent success marks a skill retained. Multiple-choice rounds use a compatible local PDF with a numbered answer key. |
 | **Flexible days** | Today follows the order of your plan. Choose the planned hours or one or two more, which adds the tasks marked `extra`. Partial work counts, and what you miss goes back in its queue: there is no backlog. |
 | **Labs and projects** | A task whose file is in a code project gets its own new Codex chat inside that project, and no automatic notes unless you want them. |
-| **Optional local add-ons** | Developer-only extensions can be kept in ignored paths. Clean checkouts work when those files are absent. |
+| **Drills** | Short exercises that check themselves at once, without a model: write SQL and build relational algebra against small tables and 60 hidden sets, or answer newly generated questions on computer architecture, Analysis II, processes and semaphores. |
 | 🧠 **Personal memory** | Criticise the teaching ("you skipped why this works") and it becomes a lasting rule for **you**: general rules, plus a separate memory for each course. |
 | 📝 **Notes agent per course** | After every reviewed answer, the course's own Notes agent updates your notes (section by section, so nothing you wrote is lost) and a Notes reviewer checks the change. A card under the answer shows what changed; reply to it ("put the derivation first") and the note is fixed and the preference remembered. |
 | 🔗 **Your Codex chats** | Continue the chats you already have in the Codex app or CLI, not copies. Scaffold sends your messages into the same thread, the Reviewer checks Codex's answers, and the Notes agent takes the notes. |
 | 💬 **Smooth chatting** | Queue a follow-up while it answers (↵) or steer the current answer (⌘↵), stop it, attach screenshots and files anywhere (planner included), and type `/` for commands like `/compact`. A context meter shows when the chat gets compacted. |
 | ✍️ **Live-preview editor** | Formatting, math, tables, callouts, properties and tags render as you type; raw markdown appears only on the line you're editing. Autosaves. |
-| 🔌 **Any model** | ChatGPT subscription (Codex CLI), Claude subscription (Claude Code CLI), OpenAI API key, Anthropic API key. Pick a model per agent in the UI. |
+| 🔌 **Any model, also mid-chat** | ChatGPT (Codex CLI), Claude (Claude Code CLI) and Google Antigravity (`agy` CLI) subscriptions, or OpenAI and Anthropic API keys. Pick a model per agent, move every agent at once, or change the model of an open chat: the new one gets the conversation, and going back only sends what is new. The pickers show what is left of each plan, and a chat that hits a limit offers to continue with another one. |
 | 🎛️ **You're in control** | Every system prompt and the memory are editable in Settings. Point Scaffold at your existing notes vault, plan folder and course materials. |
 
 <div align="center">
@@ -49,7 +49,7 @@
 
 Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help, or handing in an answer for marking, sends the question, the saved answer and your answer to the configured tutor. The planner receives summaries of logged study sessions.
 
-Optional local developer add-ons are excluded from Git and may be absent. The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering.
+The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering.
 
 ## 🚀 How to run
 
@@ -68,6 +68,7 @@ The script creates the Python env, installs the frontend packages, builds the UI
 
 - **ChatGPT subscription:** install the Codex CLI and run `codex login` *(default and used for the demo)*
 - **Claude subscription:** install Claude Code and log in
+- **Google Antigravity subscription:** install the Antigravity CLI and run `agy login`. Scaffold runs the official CLI and never touches its sign-in. Google may use what you send to improve its products, see its [terms](https://antigravity.google/terms)
 - **API keys:** paste an OpenAI or Anthropic key in **Settings → Models**
 
 <details>
@@ -112,6 +113,9 @@ backend/   FastAPI · PyMuPDF (PDF text + page images)
   app/chat.py       Tutor ⇄ Reviewer loop, queue / steer / stop, /commands, compaction, memory
   app/notesagent.py one Notes agent per course: section edits, Notes reviewer, correction cards
   app/codexlink.py  read Codex threads from ~/.codex and continue them with `codex exec resume`
+  app/agents.py     run Codex, Claude Code or Antigravity on a chat turn, and read what is left of each plan
+  app/handoff.py    what a model still has to be told when a chat changes hands
+  app/drills.py     SQL and relational algebra exercises that check themselves
   app/prompts/      default prompts (overridable in Settings)
 workspace/          your data, local only: settings, memory, notes, chats, prompt overrides
 ```

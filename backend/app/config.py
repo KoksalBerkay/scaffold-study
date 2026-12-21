@@ -29,6 +29,8 @@ DEFAULT_SETTINGS = {
     "review_notes": True,  # the Notes reviewer checks every notes change before it is saved
     "review": True,
     "max_review_rounds": 2,
+    "backup": "",  # provider the Reviewer and the notes and summary agents use when their own plan has nothing left; empty = none
+    "role_sets": {},  # provider -> the models every agent had when it was last used (llm.py: switch_all)
     "fast_path": True,  # a routine "okay, next" reply with nothing new to check skips the Reviewer (see fastpath.py)
     "providers": {
         "openai": {"api_key": ""},

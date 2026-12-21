@@ -299,7 +299,10 @@ def create_chat(body: dict = Body(default={})):
         # a lab or an exam project: its own new Codex thread in the project folder, started by the first message
         thread = projects.new_thread(meta["pinned_files"])
         if thread:
-            meta["project"] = thread
+            meta["project"] = {k: thread[k] for k in ("cwd", "model", "effort")}
+            if thread["provider"] != "codex":
+                meta["engine"] = {k: thread[k] for k in ("provider", "model", "effort")}
+                meta["project"].update(model=None, effort=None)  # Codex has its own default if it is chosen later
         meta["folder"] = meta["folder"] or task_folder(meta)
     save_meta(meta, create=True)
     return meta
@@ -331,12 +334,13 @@ def task_folder(meta: dict) -> str | None:
 @router.get("/api/chats/{cid}")
 def get_chat(cid: str):
     from . import codexchat, jobs
+    running = jobs.running(f"chat:{cid}")  # read first: once it is false, the answer is already in the messages below
     meta = load_meta(cid)
     msgs = codexchat.display_messages(cid, meta) if meta.get("codex") else load_messages(cid)
     from . import workspace
     from .notesagent import load_cards
     return {"meta": meta, "messages": msgs, "summary": read_summary(cid), "queue": load_queue(cid),
-            "running": jobs.running(f"chat:{cid}"), "context": codexchat.context_of(meta), "notes": load_cards(cid),
+            "running": running, "context": codexchat.context_of(meta), "notes": load_cards(cid),
             "workspace": None if meta.get("kind") == "planner" else workspace.public(cid),
             "auto_notes_here": auto_notes_here(cid, load_settings())}
 
@@ -351,6 +355,23 @@ def rename_chat(cid: str, body: dict = Body(...)):
         meta["folder"] = fid if fid in {f["id"] for f in load_folders()} else None
     p = chat_dir(cid) / "meta.json"
     write_atomic(p, json.dumps(meta, indent=2))  # moving/renaming must not reorder by "updated"
+    return meta
+
+
+@router.put("/api/chats/{cid}/model")
+def choose_model(cid: str, body: dict = Body(...)):
+    """Who answers next in this chat: {"provider", "model", "effort"}, or {} for the Tutor's model from Settings. The
+    conversation goes along (handoff.py). An answer that is being written is finished by the assistant that started it."""
+    from . import handoff
+    meta = load_meta(cid)
+    cfg = {k: body.get(k) or "" for k in ("provider", "model", "effort")} if body.get("provider") else None
+    if cfg and (cfg["provider"] not in llm.PROVIDERS or not cfg["model"]):
+        raise HTTPException(400, "Pick a model first.")
+    try:
+        handoff.choose(meta, cfg)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    write_atomic(chat_dir(cid) / "meta.json", json.dumps(meta, indent=2))  # not an activity: keeps the place in the list
     return meta
 
 
@@ -818,6 +839,7 @@ _background_tasks: set = set()
 
 
 async def tutor_turn(cid: str, body: dict, review: bool | None = None, background_jobs: bool = True, retry: bool = False):
+    from . import handoff
     usage: list = []
     llm.usage_var.set(usage)
     meta = load_meta(cid)
@@ -881,10 +903,12 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     # ---- draft, with up to 2 tool rounds
     draft = ""
     tool_log = []
-    yield act("draft", f"Tutor is writing a first draft ({_model_name('tutor')})")
+    tutor = handoff.tutor_model(meta)
+    label = " · ".join(x for x in (tutor.get("model") or tutor.get("provider"), tutor.get("effort")) if x)
+    yield act("draft", f"Tutor is writing a first draft ({label})")
     for round_ in range(3):
         out = None
-        async for ev in with_heartbeat(llm.complete("tutor", system, convo), "drafting",
+        async for ev in with_heartbeat(llm.complete("tutor", system, convo, tutor), "drafting",
                                        "Writing the first draft" if round_ == 0 else "Continuing with what it looked up"):
             if isinstance(ev, tuple):
                 out = ev[1]
@@ -914,7 +938,7 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
                          {"role": "user", "content": "TOOL RESULTS:\n" + "\n\n".join(results), "images": imgs}]
     if not draft:  # the model only asked for tools, or returned nothing
         yield act("draft", "Asking the tutor to answer directly")
-        out = await llm.complete("tutor", system, convo + [{"role": "user", "content": "Write your reply to the student now. Do not call tools."}])
+        out = await llm.complete("tutor", system, convo + [{"role": "user", "content": "Write your reply to the student now. Do not call tools."}], tutor)
         draft = TOOL_RE.sub("", out or "").strip()
     if not draft:
         raise llm.LLMError("The tutor returned an empty answer. Try again, or pick another model.")
@@ -924,7 +948,7 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     async def revise(fb: str, n: int):
         convo2 = convo + [{"role": "assistant", "content": draft},
                           {"role": "user", "content": REVISE_PROMPT + fb}]
-        async for ev in with_heartbeat(llm.complete("tutor", system, convo2), "revising",
+        async for ev in with_heartbeat(llm.complete("tutor", system, convo2, tutor), "revising",
                                        f"Fixing {n} issue{'s' if n != 1 else ''} the reviewer found"):
             if isinstance(ev, tuple):
                 yield ("result", TOOL_RE.sub("", ev[1]).strip())
@@ -943,7 +967,7 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
 
     final = normalize_math(draft)
     asst = {"role": "assistant", "content": final, "ts": time.time(), "review": review, "tools": tool_log,
-            "activity": activity, "seconds": round(time.time() - t0), "compacted": bool(cinfo.get("compacted")),
+            "activity": activity, "seconds": round(time.time() - t0), "model": label, "compacted": bool(cinfo.get("compacted")),
             "usage": llm.usage_summary(usage)}
     if material_used.strip():
         asst["source"] = material_used[:SOURCE_KEEP]  # the Notes reviewer checks notes against what the Tutor really read
@@ -1236,9 +1260,9 @@ def _clean_body(body: dict) -> dict:
 
 
 def _turn_for(cid: str, body: dict, retry: bool):
-    from . import codexchat, planchat
+    from . import codexchat, handoff, planchat
     meta = load_meta(cid)
-    if meta.get("codex") or meta.get("project"):
+    if handoff.works_in_project(meta):
         return lambda: codexchat.codex_turn(cid, body, retry=retry)  # noqa: E731
     if meta.get("kind") == "planner":
         return lambda: planchat.planchat_turn(cid, body, retry=retry)  # noqa: E731
@@ -1331,7 +1355,7 @@ async def rewind(cid: str, body: dict = Body(...)):
     """Edit a message you sent, or send it again: the chat goes back to just before it (that message and every
     later one are removed) and the message is sent again, edited if "text" is given. Notes, plan and file changes
     made by the removed answers stay. In a chat linked to Codex the Codex thread is rewound too (thread/revert)."""
-    from . import codexlink, jobs
+    from . import codexlink, handoff, jobs
     meta = load_meta(cid)
     key = f"chat:{cid}"
     if jobs.running(key):
@@ -1375,6 +1399,7 @@ async def rewind(cid: str, body: dict = Body(...)):
         except llm.LLMError as e:
             raise HTTPException(400, str(e))
         meta = load_meta(cid)
+        meta["codex"].pop("seen", None)
         meta["codex"].pop("memory_hash", None)  # the turn that carried the memory may be gone: send it again
         meta["codex"].pop("workspace_hash", None)
         save_meta(meta)
@@ -1389,6 +1414,8 @@ async def rewind(cid: str, body: dict = Body(...)):
         _forget_removed(cid, meta, kept, ts)
     _detach_cards(cid, ts)
     meta = load_meta(cid)
+    handoff.forget_after(meta, [m for m in shown if (m.get("ts") or 0) >= ts], ts)
+    save_meta(meta)
     if meta.get("last_error"):
         meta.pop("last_error", None)
         save_meta(meta)
@@ -1466,7 +1493,9 @@ async def compact_turn(cid: str):
     from . import codexlink
     meta = load_meta(cid)
     t0 = time.time()
-    if meta.get("codex"):
+    from . import handoff
+    other = handoff.provider_of(meta) if handoff.works_in_project(meta) else "codex"
+    if meta.get("codex") and other == "codex":
         yield {"type": "status", "stage": "compacting", "detail": "Codex is compacting this chat"}
         async for _, sec in codexlink.compact(meta["codex"]["thread"]):
             yield {"type": "status", "stage": "compacting", "detail": "Codex is compacting this chat", "elapsed": sec, "heartbeat": True}
@@ -1485,6 +1514,11 @@ async def compact_turn(cid: str):
         if not isinstance(ev, tuple):
             yield ev
     meta = load_meta(cid)
+    if other != "codex":  # its next message starts a new, short conversation from the summary and the latest messages
+        (meta.get("agents") or {}).pop(other, None)
+        save_meta(meta)
+        yield {"type": "compacted"}
+        return
     meta["compact_ts"] = time.time()
     meta["context"] = {**(meta.get("context") or {}), "used": 0, "window": COMPACT_CHARS, "unit": "chars", "compacted": True}
     save_meta(meta)

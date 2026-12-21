@@ -429,7 +429,7 @@ def _save_rules(course: str, rules: list[str]) -> list[str]:
 
 def project_of(meta: dict, asst: dict | None = None) -> dict | None:
     """The project folder of a chat linked to Codex, and the files the Tutor edited or read in `asst`."""
-    cwd = (meta.get("codex") or {}).get("cwd")
+    cwd = (meta.get("codex") or meta.get("project") or {}).get("cwd")
     if not cwd or not Path(cwd).is_dir():
         return None
     tf = (asst or {}).get("tutor_files") or {}

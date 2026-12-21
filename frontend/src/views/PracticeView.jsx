@@ -18,7 +18,7 @@ const TABS = [
 const post = (path, body = {}) => api(path, { method: 'POST', body })
 
 /** Runs one request at a time and shows its error. Returns undefined when it failed. */
-function useRun() {
+export function useRun() {
   const toast = useToast()
   const [busy, setRunning] = useState(false)
   const run = async (fn) => {
@@ -29,7 +29,7 @@ function useRun() {
 }
 
 /** Measures a session and logs it once: when it ends, or when the page is left in the middle. */
-function useSession(kind, task) {
+export function useSession(kind, task) {
   const s = useRef({ started: Date.now(), counts: {}, entry: null })
   const save = async () => {
     const { started, counts, entry } = s.current
@@ -44,7 +44,7 @@ function useSession(kind, task) {
   return { save, count: (r) => { s.current.counts[r] = (s.current.counts[r] || 0) + 1 } }
 }
 
-function Report({ entry, missed = [], children, onClose }) {
+export function Report({ entry, missed = [], children, onClose }) {
   const [, run] = useRun()
   const [e, setE] = useState(entry)
   const [minutes, setMinutes] = useState(entry.minutes)

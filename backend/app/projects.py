@@ -1,6 +1,6 @@
 """Which chats are about a code project (a lab, an exam project) and which folder that project is.
 
-Such a chat gets its own new Codex thread inside the project (codexchat.py) and no automatic notes (chat.py)."""
+Such a chat gets its own new assistant conversation inside the project (codexchat.py) and no automatic notes (chat.py)."""
 from __future__ import annotations
 
 import urllib.parse
@@ -54,11 +54,11 @@ def chat_project(meta: dict) -> Path | None:
 
 
 def new_thread(links: list) -> dict | None:
-    """Settings for a new Codex thread in the project the first link points into. None when the links name no project, or
-    when the Tutor does not run on Codex."""
-    from . import codexlink
+    """Settings for a new conversation in the project the first link points into. None when the links name no project, or
+    when the Tutor's provider cannot work in a folder (an API key)."""
+    from . import agents, codexlink
     tutor = load_settings()["roles"]["tutor"]
-    if tutor.get("provider") != "codex" or not codexlink.available():
+    if tutor.get("provider") not in agents.CHAT_PROVIDERS or (tutor["provider"] == "codex" and not codexlink.available()):
         return None
     root = next((r for r in map(project_root, links or []) if r), None)
-    return {"cwd": str(root), "model": tutor.get("model"), "effort": tutor.get("effort")} if root else None
+    return {"cwd": str(root), "provider": tutor["provider"], "model": tutor.get("model"), "effort": tutor.get("effort")} if root else None

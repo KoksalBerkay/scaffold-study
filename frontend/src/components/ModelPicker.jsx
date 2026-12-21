@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
+import { PROVIDER_NAME, leftText, tightest, windowsFor } from '../models'
+import useLimits from './useLimits'
 import { Check, ChevronDown, Eye, PencilLine, List, Circle, CheckCircle2 } from 'lucide-react'
 
-const SHORT = { codex: 'ChatGPT', claude_code: 'Claude', openai: 'OpenAI API', anthropic: 'Anthropic API' }
-export const providerShort = (p) => SHORT[p] || p
+export const providerShort = (p) => PROVIDER_NAME[p] || p
 
 export function modelLabel(catalog, cfg) {
   const m = catalog?.[cfg.provider]?.models?.find((x) => x.id === cfg.model)
   return m?.label || cfg.model || 'Default model'
 }
 
-/** A button that shows the current choice and opens a picker popover. */
-export default function ModelPicker({ catalog, value, onChange, compact, align = 'left' }) {
+/** A button that shows the current choice and opens a picker popover. `footer`: more to show at the end of it. */
+export default function ModelPicker({ catalog, value, onChange, compact, align = 'left', footer }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState(value.provider)
   const [custom, setCustom] = useState(false)
   const [draft, setDraft] = useState(value.model || '')
   const ref = useRef(null)
+  const limits = useLimits(open || compact)
 
   useEffect(() => {
     if (!open) return
@@ -33,6 +35,8 @@ export default function ModelPicker({ catalog, value, onChange, compact, align =
   if (!catalog) return <button className="mp-button" disabled>Loading models…</button>
   const prov = catalog[tab] || { models: [] }
   const current = catalog[value.provider]?.models?.find((m) => m.id === value.model)
+  useEffect(() => { if (open) ref.current?.querySelector('.mp-item.sel')?.scrollIntoView({ block: 'nearest' }) }, [open, tab])
+  const low = tightest(limits, value.provider, value.model)
   const efforts = (current?.efforts?.length ? current.efforts : catalog[value.provider]?.models?.[0]?.efforts) || []
 
   const pick = (provider, m) => {
@@ -55,6 +59,7 @@ export default function ModelPicker({ catalog, value, onChange, compact, align =
         <span className="mp-sep">·</span>
         <b className="mp-model">{modelLabel(catalog, value)}</b>
         {value.effort && <span className="mp-effort">{value.effort}</span>}
+        {low && low.left <= 15 && <span className={`mp-low ${low.left ? '' : 'none'}`} title={leftText(low)}>{low.left}% left</span>}
         <ChevronDown size={14} className="mp-chev" />
       </button>
 
@@ -75,6 +80,10 @@ export default function ModelPicker({ catalog, value, onChange, compact, align =
             </button>
           </div>
 
+          {windowsFor(limits, tab, tab === value.provider ? value.model : prov.models?.[0]?.id).map((w) => (
+            <div key={w.label} className={`mp-left ${w.left <= 15 ? 'low' : ''}`}><span className="mp-bar"><span style={{ width: `${w.left}%` }} /></span>{leftText(w)}</div>
+          ))}
+
           {custom ? (
             <div className="mp-custom">
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={prov.models?.[0]?.id || 'model id'}
@@ -89,7 +98,7 @@ export default function ModelPicker({ catalog, value, onChange, compact, align =
                 return (
                   <button key={m.id} role="option" aria-selected={sel} className={`mp-item ${sel ? 'sel' : ''}`} onClick={() => pick(tab, m)}>
                     <div className="mp-item-main">
-                      <span className="mp-item-name">{m.label}{m.vision && <Eye size={12} className="muted" title="Can read images" />}</span>
+                      <span className="mp-item-name">{m.label}{m.vision && <Eye size={12} className="muted" title="Can read images" />}{tightest(limits, tab, m.id)?.left === 0 && <span className="mp-low none">limit reached</span>}</span>
                       {m.description && <span className="muted tiny">{m.description}</span>}
                     </div>
                     {sel && <Check size={15} className="ok" />}
@@ -112,6 +121,7 @@ export default function ModelPicker({ catalog, value, onChange, compact, align =
               {current?.effort_help?.[value.effort] && <span className="muted tiny mp-effort-help">{current.effort_help[value.effort]}</span>}
             </div>
           )}
+          {footer}
         </div>
       )}
     </div>

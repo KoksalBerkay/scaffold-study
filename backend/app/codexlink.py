@@ -15,7 +15,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .llm import LLMError, friendly_error
+from .llm import LLMError, provider_error
 
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 TURN_TIMEOUT = 45 * 60
@@ -628,8 +628,8 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
         err = b"".join(err_chunks).decode(errors="replace")
         if "active writer" in err or "active writer" in failure:
             raise WriterBusy("This chat is open in another Codex window.")
-        raise LLMError(friendly_error("codex", (failure or "") + "\n" + err[-4000:], model or "")
-                       or f"Codex stopped without an answer (exit {code}).")
+        raise provider_error("codex", (failure or "") + "\n" + err[-4000:] if failure or err.strip()
+                             else f"Codex stopped without an answer (exit {code}).", model or "")
     yield ("final", final)
 
 

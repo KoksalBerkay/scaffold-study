@@ -1,4 +1,5 @@
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import { tagify } from '../tags'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
@@ -83,17 +84,6 @@ function preprocess(src) {
 
 /** Our own link kinds pass; everything else goes through react-markdown's filter (no javascript: or data: URLs from model output or notes). */
 const urlTransform = (u) => (/^(wiki|tag):/.test(u) || u.startsWith('file://') ? u : defaultUrlTransform(u))
-
-function tagify(src) {
-  return src.split(/(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]*\$)/).map((part, i) => (i % 2 ? part : part.replace(
-    /(^|[\s(])#([\p{L}_\-/][\p{L}\p{N}_\-/]*)/gmu,
-    (all, pre, tag, off, str) => {
-      const lineStart = str.lastIndexOf('\n', off) + 1
-      if (off + pre.length === lineStart && /^#{1,6}\s/.test(str.slice(lineStart))) return all
-      return `${pre}[#${tag}](tag:${tag})`
-    },
-  ))).join('')
-}
 
 const PLAN_FILES = ['Quick Plan', 'Study Plan', 'Time Estimates', 'Context']
 
