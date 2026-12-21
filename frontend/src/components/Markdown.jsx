@@ -130,6 +130,8 @@ export default function Markdown({ source, onToggle, onWikiLink, onLink, taskAct
       if (href.startsWith('file://')) {
         return <a href={materialUrl(href)} target="_blank" rel="noreferrer" className="material-link" title="Open the file">{children}</a>
       }
+      // a page of the app itself, e.g. the quiz from question 30 on
+      if (href.startsWith('#/')) return <a href={href}>{children}</a>
       // links inside the notes (another note, a heading): the notes view opens them itself
       if (onLink && !/^[a-z][\w+.-]*:/i.test(href)) {
         return <a href="#" onClick={(e) => { e.preventDefault(); onLink(href) }}>{children}</a>

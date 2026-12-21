@@ -174,6 +174,85 @@ class Exam(Fresh):
             await practice.save_exam({"answers": {}})
 
 
+class Marking(Fresh):
+    """The Tutor marks an answer written alone."""
+
+    async def check(self, reply, **body):
+        call = mock.AsyncMock(return_value=json.dumps({"feedback": "Look at $x$.", **reply}))
+        with mock.patch.object(llm, "complete", call):
+            out = await practice.check({"key": "starter:sample-one", "text": "Smtp", **body})
+        return out, call
+
+    def last(self):
+        return practice.load_store()["starters"]["sample-one"]["attempts"][-1]
+
+    async def test_one_missing_part_is_not_a_pass(self):
+        out, call = await self.check({"result": "correct", "parts": [{"part": "which", "ok": True}, {"part": "why", "ok": False}],
+                                      "mistake": "condition"})
+        self.assertEqual((out["result"], out["verdict"], out["mistake"], out["answer"]), ("missed", "partly", "condition", "Sample answer."))
+        self.assertEqual((self.last()["result"], self.last()["mistake"], self.last()["text"]), ("missed", "condition", "Smtp"))
+        self.assertIn("Sample answer.", call.await_args.args[2][0]["content"])
+        self.assertIn("Other: 1 condition", practice.planner_summary())
+
+    async def test_right_answer_and_a_corrected_mark(self):
+        out, _ = await self.check({"result": "correct", "parts": [{"part": "all", "ok": True}], "mistake": "none"})
+        self.assertEqual((out["result"], out["mistake"]), ("independent", ""))
+        await practice.correct_mark({"key": "starter:sample-one", "result": "missed"})
+        self.assertEqual([a["result"] for a in practice.load_store()["starters"]["sample-one"]["attempts"]], ["missed"])
+
+    async def test_stuck_needs_no_answer_and_counts_as_help(self):
+        out, call = await self.check({}, text="", stuck=True)
+        self.assertEqual((out["result"], out["verdict"]), ("guided", "stuck"))
+        self.assertIn("I'm stuck", call.await_args.args[2][0]["content"])
+        with self.assertRaises(HTTPException):
+            await self.check({"result": "wrong"}, text=" ")
+
+    async def test_a_failed_marking_records_nothing_and_keeps_the_answer(self):
+        for call in (mock.AsyncMock(return_value="no json"), mock.AsyncMock(side_effect=llm.LLMError("limit"))):
+            with mock.patch.object(llm, "complete", call), self.assertRaises(HTTPException):
+                await practice.check({"key": "starter:sample-one", "text": "my try"})
+        record = practice.load_store()["starters"]["sample-one"]
+        self.assertEqual((record["draft"], record.get("attempts")), ("my try", None))
+
+    async def test_exam_mistakes_wait_until_they_are_picked(self):
+        key = (await practice.add_custom({"prompt": "Q?", "answer": "A", "course": "Botany", "source": "Paper 1 Q2", "from_exam": True}))["key"]
+        view = lambda: next(i for i in practice.collect(practice.load_store()) if i["key"] == key)  # noqa: E731
+        self.assertEqual((view()["due"], view()["course"], view()["title"]), (False, "Botany", "Exam mistake"))
+        store = practice.load_store()
+        store["custom"][-1]["minutes"] = 10
+        practice.save_store(store)
+        await practice.mark({"key": key, "result": "missed"})
+        self.assertEqual((view()["state"], view()["due"]), ("retry", False))  # a long question comes back tomorrow
+        self.assertGreater(view()["due_on"], dt.date.today().isoformat())
+
+    async def test_question_images(self):
+        with self.assertRaises(HTTPException):
+            await practice.add_custom({"prompt": "Q?", "attachments": [{"id": "0" * 16}]})
+        chat.UPLOADS.mkdir(parents=True, exist_ok=True)
+        (chat.UPLOADS / "abc.png").write_bytes(b"x")
+        (chat.UPLOADS / ("a" * 16 + ".json")).write_text(json.dumps({"name": "q.png", "file": "abc.png"}))
+        key = (await practice.add_custom({"prompt": "", "attachments": [{"id": "a" * 16}]}))["key"]
+        view = next(i for i in practice.collect(practice.load_store()) if i["key"] == key)
+        self.assertEqual(view["images"], ["/api/uploads/" + "a" * 16])
+        call = mock.AsyncMock(return_value='{"result": "wrong", "feedback": "f"}')
+        with mock.patch.object(llm, "complete", call):
+            await practice.check({"key": key, "text": "x"})
+        self.assertEqual(call.await_args.args[2][0]["images"], [str(chat.UPLOADS / "abc.png")])
+
+
+class ChatTime(Fresh):
+    def test_gaps_are_capped_and_long_ones_are_breaks(self):
+        t = NOON
+        self.assertEqual(list(practice.active_minutes([t, t + 300, t + 300 + 2400, t + 300 + 2400 + 7200]).values()), [20])
+
+    def test_the_planner_sees_it(self):
+        cid = new_chat(title="Sheet work")
+        now = time.time()
+        for i in range(3):
+            chat.append_message(cid, {"role": "user", "content": "x", "ts": now - 600 * i - 1})
+        self.assertIn("Sheet work", practice.planner_summary())
+
+
 class QuizParser(unittest.TestCase):
     def test_wrapped_text_ids_and_numbers_inside_options(self):
         questions, skipped = quiz.parse(PAGES)
@@ -314,6 +393,17 @@ class Planning(Fresh):
                 pass
         self.assertIn("tasks with explicit due dates first", prompts[0])
         self.assertIn("33 min", prompts[0])
+
+    async def test_the_rules_protect_the_students_decisions(self):
+        for text in ("Never change these", "never keep a list of missed", "~60 min, extra", "a lower level never takes time"):
+            self.assertIn(text, planner.PLANNING_RULES)
+        self.assertNotIn("{", planner.PLANNING_RULES)  # it is part of a format string
+
+    async def test_solo_attempt_in_a_chat_keeps_its_mistake_type(self):
+        entry = await practice.add_log({"kind": "study", "task": "Sheet 1", "minutes": 20, "stage": "independent"})
+        cid = new_chat(solo=entry["id"])
+        chat._log_mistake(cid, {"content": "Part b is wrong.\n\n**Mistake type:** condition"})
+        self.assertIn("mistake type: condition", practice.planner_summary())
 
     async def _log_call(self):
         with mock.patch.object(planner, "read_plan", return_value={"Quick Plan": "x"}), \

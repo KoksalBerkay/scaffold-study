@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import Body, HTTPException
 
-from . import chat, codexlink, llm, practice, workspace
+from . import chat, codexlink, llm, practice, projects, workspace
 from .chat import (ChatGone, append_message, broadcast, chat_course, expand_attachments, load_messages, load_meta,
                    review_loop, router, save_meta)
 from .config import get_memory, get_prompt, load_settings, write_atomic
@@ -20,14 +20,16 @@ from .planner import PLANNING_RULES, plan_dir
 
 TUTOR_HEADER = (
     "[Scaffold] Sent from Scaffold, the student's study app. Before the student sees your reply, a separate "
-    "Reviewer checks it (correct? a missing reason or prerequisite? an answer given away unasked?) and may send it back "
-    "to you. Teach by meaningful decisions, not microsteps, follow the source's order, stay in scope, and give direct "
-    "help when the student asks for it. Do not create, edit or append to note files, and do not include notes in your "
+    "Reviewer checks that it is correct and may send it back to you. Open with the exact question and where the student "
+    "stopped. After you check their work, say what comes next. When they say they do not know or are stuck, explain it "
+    "fully instead of giving another hint. Teach by meaningful decisions, not microsteps, follow the source's order and "
+    "stay in scope. Do not create, edit or append to note files, and do not include notes in your "
     "reply: Scaffold's Notes agent writes the notes from your reviewed reply. This replaces any earlier instruction in this "
     "chat to take notes yourself. Other files you may edit when the student asks.")
 PLANNER_HEADER = (
     "[Scaffold] Sent from Scaffold's study planner. Keep the plan files in \"{plan}\" up to date as you normally do; "
-    "Scaffold's plan page shows them." + PLANNING_RULES)
+    "Scaffold's plan page shows them. Read the current files before you change anything: they can be rewritten outside "
+    "this chat, and what they say now wins over what was said here earlier." + PLANNING_RULES)
 STEER_HEADER = ("[Scaffold] The student stopped your previous answer to add the message below. Take it into account, "
                 "and still answer what they asked before.")
 REVIEW_HEADER = ("[Scaffold Reviewer] The student has not seen your last reply yet. Rewrite it and fix these points. "
@@ -214,6 +216,13 @@ def _memory_block(meta: dict, course: str | None) -> tuple[str, str]:
             f"style):\n{mem.strip()}"), h
 
 
+def _project_block(meta: dict) -> str:
+    """What a new thread in a project needs to know: the task's file. Everything else it can read itself."""
+    files = [str(p) for p in map(projects.link_path, meta.get("pinned_files") or []) if p]
+    return ("\n\nThis is a new chat for one task in this project. Read the task's README and the current code before you answer, "
+            "and do not change the student's code unless they ask." + (f"\nThe task's file: {', '.join(files)}" if files else ""))
+
+
 def _workspace_block(cid: str, meta: dict) -> tuple[str, str]:
     """The saved exercise workspace, sent when it changed since the thread last got it."""
     text = workspace.for_tutor(cid)
@@ -225,12 +234,18 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
     usage: list = []
     llm.usage_var.set(usage)
     meta = load_meta(cid)
-    link = meta["codex"]
-    info = codexlink.thread_info(link["thread"])
-    if not info:
-        raise llm.LLMError("This Codex chat no longer exists in Codex (it was deleted or archived).")
-    if codexlink.busy(link["thread"]):
-        raise llm.LLMError("This chat is busy in Codex right now. Wait until it finishes there, then try again.")
+    link = meta.get("codex") or meta["project"]
+    fresh = not meta.get("codex")  # the first message of a project chat starts a new Codex thread in that project
+    if fresh:
+        info = {"id": None, **link}
+        if not Path(info["cwd"]).is_dir():
+            raise llm.LLMError(f"The project folder is not there anymore: {info['cwd']}")
+    else:
+        info = codexlink.thread_info(link["thread"])
+        if not info:
+            raise llm.LLMError("This Codex chat no longer exists in Codex (it was deleted or archived).")
+        if codexlink.busy(link["thread"]):
+            raise llm.LLMError("This chat is busy in Codex right now. Wait until it finishes there, then try again.")
     planner = meta.get("kind") == "planner"
     settings = load_settings()
     course = chat_course(meta)
@@ -262,14 +277,14 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
         meta.pop("last_error", None)
         save_meta(meta)
     images = user_msg.get("image_paths") or []
-    prior = [m for m in display_messages(cid, load_meta(cid)) if m is not user_msg and m.get("ts") != user_msg.get("ts")]
+    prior = [m for m in (load_messages(cid) if fresh else display_messages(cid, load_meta(cid))) if m is not user_msg and m.get("ts") != user_msg.get("ts")]
     # the Reviewer also sees screenshots sent in the last few messages (Codex itself remembers them)
     review_images = list(dict.fromkeys([p for m in prior[-6:] for p in (m.get("image_paths") or [])] + images))[-6:]
 
     header = PLANNER_HEADER.format(plan=plan_dir()) + "\n\n" + practice.planner_summary() if planner else TUTOR_HEADER
-    mem_block, mem_hash = ("", link.get("memory_hash")) if planner else _memory_block(meta, course)
-    ws_block, ws_hash = ("", "") if planner else _workspace_block(cid, meta)
-    prompt = header + mem_block + ws_block
+    mem_block, mem_hash = ("", link.get("memory_hash")) if planner else _memory_block({"codex": link}, course)
+    ws_block, ws_hash = ("", "") if planner else _workspace_block(cid, {"codex": link})
+    prompt = header + mem_block + ws_block + (_project_block(meta) if fresh else "")
     if user_msg.get("steer"):
         prompt += "\n\n" + STEER_HEADER
     prompt += "\n\n---\n\n" + user_msg["model_content"]
@@ -287,6 +302,11 @@ async def codex_turn(cid: str, body: dict, retry: bool = False, **_):
         async for kind, val in codexlink.run_turn_any(info, prompt_text, imgs, model, effort):
             if kind == "tick":
                 yield {"type": "status", "stage": stage, "detail": detail, "elapsed": val, "heartbeat": True}
+            elif kind == "thread":  # saved at once, so a stopped or failed first answer continues in the same thread
+                m = load_meta(cid)
+                m["codex"] = {"thread": val, "cwd": info["cwd"], "model": model, "effort": effort, "linked": m.get("created") or t0}
+                m.pop("project", None)
+                save_meta(m)
             elif kind == "event":
                 if val["kind"] == "thinking":
                     continue

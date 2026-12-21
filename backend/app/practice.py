@@ -4,12 +4,13 @@ Questions are never copied: a chat's questions stay in its workspace.json and ar
   chat:<chat id>:<question id> | starter:<id> | custom:<id> | quiz:<number>
 Everything else is in workspace/practice.json:
   starters  {id: {"attempts", "draft", "skip_until", "status"}}
-  custom    [{"id", "skill", "kind", "prompt", "answer", "created", + the same}]
+  custom    [{"id", "skill", "kind", "prompt", "answer", "created", + the same}], optionally with "course", "source", "minutes",
+            "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment"
   quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs
-  log      [{"id", "ts", "date", "kind", "task", "stage", "minutes", "counts", "enjoyment"}]
+  log      [{"id", "ts", "date", "kind", "task", "stage", "minutes", "counts", "enjoyment"}], optionally "mistake", "score"
   exam      the running or just finished exam, or null
 
-An attempt is {"ts", "result": independent | guided | missed, "text"}. The chat panel's older got_it counts as guided (it
+An attempt is {"ts", "result": independent | guided | missed, "text"} and, when the Tutor marked it, "mistake". The chat panel's older got_it counts as guided (it
 is pressed after reading the answer) and again as missed. Endpoints run on the event loop and change files in one step."""
 from __future__ import annotations
 
@@ -22,18 +23,21 @@ import uuid
 
 from fastapi import Body, HTTPException
 
-from . import chat, quiz, workspace
+from . import chat, llm, quiz, workspace
 from .chat import router
-from .config import WORKSPACE, load_settings, read_json, save_settings, write_atomic
+from .config import WORKSPACE, load_settings, read_json, render_prompt, save_settings, write_atomic
 from .practice_bank import STARTERS
 
 MARKS = ("independent", "guided", "missed")
+MISTAKES = ("concept", "method", "condition", "calculation", "syntax", "incomplete")
 LEGACY = {"got_it": "guided", "again": "missed"}
 COUNTS = (*MARKS, "correct", "wrong", "blank")
 STAGES = ("first", "guided", "independent", "retry")
 LOG_KINDS = ("study", "practice", "quiz")
 MINUTES = {"memorize": 1, "look_up": 1.5, "derive": 3, "apply": 3}
 GAPS = (1, 3, 7, 14, 30)  # days until the next check, by how many times in a row it was retained
+LONG = 5                  # a question of this many minutes that was missed comes back tomorrow, not in the same session
+PAUSE, BREAK = 15 * 60, 60 * 60  # chat time: a gap counts for at most PAUSE, and not at all above BREAK
 GRACE = 5                 # seconds a window has to hand in an exam after its end
 TEXT = 6000
 
@@ -119,8 +123,31 @@ def progress(record: dict, today: dt.date, seen: float | None = None) -> dict:
 
 def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -> dict:
     kind = q.get("kind") or "apply"
-    return {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
-            "minutes": MINUTES.get(kind, 3), "draft": record.get("draft") or "", **progress(record, today, seen), **where}
+    view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
+            "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")),
+            "draft": record.get("draft") or "", **progress(record, today, seen), **where}
+    if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
+        view.update(due=False, why="Lost points here in an exam. Not retried yet")
+    return view
+
+
+def _length(q: dict) -> float:
+    return q.get("minutes") or MINUTES.get(q.get("kind") or "apply", 3)
+
+
+def _urls(q: dict, field: str) -> list[str]:
+    return [f"/api/uploads/{i}" for i in q.get(field) or []]
+
+
+def _image_paths(q: dict, field: str) -> list[str]:
+    return chat.expand_attachments([{"id": i} for i in q.get(field) or []])[1]
+
+
+def _shown_answer(q: dict) -> dict:
+    """The saved answer, as the window shows it."""
+    images = _urls(q, "answer_images")
+    text = q.get("answer") or ("" if images else "You saved no answer for this question. Check it against your source.")
+    return {"answer": text, "answer_images": images, "comment": q.get("comment") or ""}
 
 
 def _chats():
@@ -142,7 +169,7 @@ def collect(store: dict, chats: list | None = None) -> list[dict]:
         record = store["starters"].get(sid) or {}
         if record.get("status") != "dismissed":
             out.append(_view(f"starter:{sid}", q, record, today, title="Starter challenge"))
-    out += [_view(f"custom:{p['id']}", p, p, today, title="Your question") for p in store["custom"] if p.get("status") != "dismissed"]
+    out += [_view(f"custom:{p['id']}", p, p, today, title="Exam mistake" if p.get("from_exam") else "Your question") for p in store["custom"] if p.get("status") != "dismissed"]
     return sorted(out, key=lambda v: (not v["due"], v["state"] != "retry", -v["misses"], v["due_on"], v["key"].startswith("starter:")))
 
 
@@ -235,11 +262,20 @@ def _exam(store: dict) -> dict | None:
                 q = _open(key)[0]
             except HTTPException:
                 continue  # its chat was deleted meanwhile
-            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"])
+            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"))
         if e["finished"]:
-            item["answer"] = q["answer"]
+            item.update({"answer": q["answer"]} if "question" in item else _shown_answer(q))
         items.append(item)
-    return {**{k: e[k] for k in ("id", "source", "minutes", "started", "ends", "finished")}, "items": items}
+    return {**{k: e[k] for k in ("id", "source", "minutes", "started", "ends", "finished")}, "items": items,
+            "penalty": e.get("penalty") or 0, "score": _exam_score(e) if e["finished"] else None}
+
+
+def _exam_score(e: dict) -> dict | None:
+    """Points of a finished quiz exam: 1 for a right answer, minus the penalty for a wrong one, 0 for a blank."""
+    if e["source"] != "quiz":
+        return None
+    marks = list(e["marks"].values())
+    return {"points": round(marks.count("independent") - marks.count("missed") * (e.get("penalty") or 0), 2), "of": len(e["keys"])}
 
 
 # ---------------- endpoints: questions ----------------
@@ -261,18 +297,78 @@ async def reveal(body: dict = Body(...)):
     record["revealed_at"] = record.get("revealed_at") or time.time()
     record["draft"] = _text(body.get("text"))
     save()
-    return {"answer": q["answer"] or "You saved no answer for this question. Check it against your source."}
+    return _shown_answer(q)
 
 
-def _record(key, result, text):
+def _record(key, result, text, mistake: str = "", replace: bool = False):
+    """Add an attempt, or with `replace` correct the result of the last one."""
     if result not in MARKS:
         raise HTTPException(400, "The result is independent, guided or missed.")
-    _, record, save = _open(key)
-    record["attempts"] = [*(record.get("attempts") or []), {"ts": time.time(), "result": result, "text": _text(text)}][-50:]
+    q, record, save = _open(key)
+    past = record.get("attempts") or []
+    if replace:
+        if not past:
+            raise HTTPException(409, "There is no attempt to correct.")
+        past = [*past[:-1], {k: v for k, v in {**past[-1], "result": result}.items() if k != "mistake" or result != "independent"}]
+    else:
+        past = [*past, {"ts": time.time(), "result": result, "text": _text(text), **({"mistake": mistake} if mistake else {})}]
+    record["attempts"] = past[-50:]
     record["status"] = "again" if result == "missed" else "got_it"
     record.pop("draft", None)
     record.pop("skip_until", None)
+    if result == "missed" and _length(q) >= LONG:
+        record["skip_until"] = _tomorrow()
     save()
+
+
+def _tomorrow() -> str:
+    return (dt.date.today() + dt.timedelta(days=1)).isoformat()
+
+
+RESULTS = {"correct": "independent", "partly": "missed", "wrong": "missed"}
+
+
+@router.post("/api/practice/check")
+async def check(body: dict = Body(...)):
+    """The Tutor marks an answer the student wrote alone: every part of the question, the first mistake and its type.
+    `stuck`: the student gave up, so it is a full explanation and counts as solved with help."""
+    key, stuck, text = body.get("key"), bool(body.get("stuck")), _text(body.get("text"))
+    _refuse_locked(key)
+    q, record, save = _open(key)
+    atts = [a for a in body.get("attachments") or [] if isinstance(a, dict) and a.get("id")]
+    extra, photos = chat.expand_attachments(atts)
+    if not (text or extra or photos or stuck):
+        raise HTTPException(400, "Write an answer first, or press “I'm stuck”.")
+    record["draft"] = text  # kept if the marking fails
+    save()
+    asked, reference = _image_paths(q, "images"), _image_paths(q, "answer_images")
+    message = (f"QUESTION{f' ({len(asked)} images)' if asked else ''}:\n{q['prompt']}\n\n"
+               f"REFERENCE ANSWER{f' ({len(reference)} images)' if reference else ''}:\n{q.get('answer') or ('(in the images)' if reference else '(none saved)')}\n\n"
+               + (f"WHAT WENT WRONG IN AN EARLIER ATTEMPT:\n{q['comment']}\n\n" if q.get("comment") else "")
+               + f"THE STUDENT'S ANSWER{f' ({len(photos)} images)' if photos else ''}:\n" + ("\n\n".join(x for x in (text, extra) if x) or "(blank)")
+               + ("\n\nThe student pressed “I'm stuck” here." if stuck else ""))
+    try:
+        verdict = chat.parse_json(await llm.complete("tutor", render_prompt("marker"), [
+            {"role": "user", "content": message, "images": [*asked, *reference, *photos]}]))
+    except llm.LLMError as e:
+        raise HTTPException(502, f"The tutor could not mark it: {e}")
+    if not verdict or not isinstance(verdict.get("feedback"), str) or not (stuck or verdict.get("result") in RESULTS):
+        raise HTTPException(502, "The tutor's marking could not be read. Try again, or compare with the answer yourself.")
+    parts = [{"part": _text(p.get("part"), 200), "ok": bool(p.get("ok"))} for p in verdict.get("parts") or [] if isinstance(p, dict)]
+    right = verdict.get("result") == "correct" and all(p["ok"] for p in parts)  # one missing part is not a pass
+    result = "guided" if stuck else "independent" if right else "missed"
+    mistake = verdict.get("mistake") if verdict.get("mistake") in MISTAKES and result != "independent" else ""
+    _record(key, result, text, mistake)
+    return {"result": result, "verdict": "stuck" if stuck else "correct" if right else "partly" if verdict["result"] == "correct" else verdict["result"],
+            "parts": [] if stuck else parts, "feedback": chat.normalize_math(verdict["feedback"]), "mistake": mistake, **_shown_answer(q)}
+
+
+@router.post("/api/practice/correct")
+async def correct_mark(body: dict = Body(...)):
+    """The student disagrees with the marking: change the result of the last attempt."""
+    _refuse_locked(body.get("key"))
+    _record(body.get("key"), body.get("result"), "", replace=True)
+    return {"ok": True}
 
 
 @router.post("/api/practice/result")
@@ -286,7 +382,7 @@ async def mark(body: dict = Body(...)):
 async def skip(body: dict = Body(...)):
     """Not today. It is not an attempt, so the question's state does not change."""
     _, record, save = _open(body.get("key"))
-    record["skip_until"] = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    record["skip_until"] = _tomorrow()
     save()
     return {"ok": True}
 
@@ -301,13 +397,21 @@ async def remove(body: dict = Body(...)):
 
 @router.post("/api/practice/custom")
 async def add_custom(body: dict = Body(...)):
-    prompt = _text(body.get("prompt"))
+    images = [a["id"] for a in body.get("attachments") or [] if isinstance(a, dict) and isinstance(a.get("id"), str)][:6]
+    for i in images:
+        chat.upload_path(i)  # refuses an unknown id
+    prompt = _text(body.get("prompt")) or ("Answer the question in the image." if images else "")
     if not prompt:
-        raise HTTPException(400, "Write the question first.")
+        raise HTTPException(400, "Write the question first, or add a photo of it.")
     store = load_store()
     item = {"id": uuid.uuid4().hex[:10], "skill": _text(body.get("skill"), 120) or " ".join(prompt.split())[:60], "prompt": prompt,
             "answer": _text(body.get("answer")), "kind": body.get("kind") if body.get("kind") in workspace.KINDS else "apply",
             "created": time.time(), "attempts": []}
+    item.update({k: _text(body.get(k), 200) for k in ("course", "source") if _text(body.get(k), 200)})
+    if images:
+        item["images"] = images
+    if body.get("from_exam"):
+        item["from_exam"] = True
     store["custom"].append(item)
     save_store(store)
     return {"key": f"custom:{item['id']}"}
@@ -319,13 +423,19 @@ async def add_custom(body: dict = Body(...)):
 async def start_exam(body: dict = Body(...)):
     minutes = _minutes(body.get("minutes"), 5, 240)
     source = "quiz" if body.get("source") == "quiz" else "practice"
+    penalty = body.get("penalty") or 0
+    count = body.get("questions") or int(minutes)  # without a number: about one a minute
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 500:
+        raise HTTPException(400, "Choose 1 to 500 questions.")
+    if isinstance(penalty, bool) or not isinstance(penalty, (int, float)) or not 0 <= penalty <= 1:
+        raise HTTPException(400, "A wrong answer can cost 0 to 1 point.")
     bank = await asyncio.to_thread(quiz.bank) if source == "quiz" else None
     store = load_store()
     if store["exam"]:
         raise HTTPException(409, "Finish and close your current exam first.")
     if source == "quiz":
         numbers = list(bank["questions"]) if bank else []
-        keys = [f"quiz:{n}" for n in random.sample(numbers, min(len(numbers), int(minutes)))]  # about one a minute
+        keys = [f"quiz:{n}" for n in random.sample(numbers, min(len(numbers), count))]
     else:
         keys, used = [], 0
         for v in collect(store):
@@ -336,7 +446,8 @@ async def start_exam(body: dict = Body(...)):
         raise HTTPException(400, "There are no questions for this exam yet.")
     now = time.time()
     store["exam"] = {"id": uuid.uuid4().hex[:10], "source": source, "minutes": minutes, "started": now, "ends": now + minutes * 60,
-                     "keys": keys, "answers": {}, "marks": {}, "finished": None, "file": bank["path"] if bank else None}
+                     "keys": keys, "answers": {}, "marks": {}, "finished": None, "file": bank["path"] if bank else None,
+                     "penalty": penalty if source == "quiz" else 0}
     save_store(store)
     return _exam(store)
 
@@ -391,6 +502,8 @@ async def close_exam():
     marks = [e["marks"].get(k, "blank") for k in e["keys"]]
     entry = _entry("exam", (e["finished"] - e["started"]) / 60, counts={m: marks.count(m) for m in COUNTS},
                    task="Practice exam" if e["source"] == "practice" else "Quiz exam")
+    if _exam_score(e):
+        entry["score"] = _exam_score(e)
     store["log"].append(entry)
     store["exam"] = None
     save_store(store)
@@ -504,6 +617,15 @@ async def add_log(body: dict = Body(...)):
     return entry
 
 
+def set_log_mistake(eid: str, mistake: str):
+    """The mistake type the Tutor named when it marked a logged solo attempt."""
+    store = load_store()
+    entry = next((e for e in store["log"] if e["id"] == eid), None)
+    if entry:
+        entry["mistake"] = mistake
+        save_store(store)
+
+
 @router.patch("/api/practice/log/{eid}")
 async def edit_log(eid: str, body: dict = Body(...)):
     store = load_store()
@@ -532,6 +654,49 @@ def _one_line(s: str, limit: int = 160) -> str:
     return " ".join(str(s or "").split())[:limit]
 
 
+def active_minutes(times: list[float]) -> dict[str, float]:
+    """Minutes per day between consecutive messages: a gap counts for at most 15 minutes, and above an hour it is a break."""
+    out: dict[str, float] = {}
+    times = sorted(t for t in times if t)
+    for a, b in zip(times, times[1:]):
+        if b - a <= BREAK:
+            day = _day(a).isoformat()
+            out[day] = out.get(day, 0) + min(b - a, PAUSE) / 60
+    return out
+
+
+def chat_time(days: int = 14) -> list[tuple[str, str, int]]:
+    """(day, chat title, minutes) of the study chats, oldest first. Messages sent in the Codex app count too."""
+    from . import codexchat
+    since = time.time() - days * 86400
+    out = []
+    for c in chat.list_chats():
+        if (c.get("last") or 0) < since or c.get("harness"):
+            continue
+        try:
+            meta = chat.load_meta(c["id"])
+            msgs = codexchat.display_messages(c["id"], meta) if meta.get("codex") else chat.load_messages(c["id"])
+        except Exception:  # one unreadable chat must not cost the planner the rest
+            continue
+        for day, minutes in active_minutes([m.get("ts") or 0 for m in msgs if (m.get("ts") or 0) >= since]).items():
+            if minutes >= 1:
+                out.append((day, c.get("title") or "Chat", round(minutes)))
+    return sorted(out)
+
+
+def _mistake_types(store: dict, chats: list, since: str) -> dict[str, dict[str, int]]:
+    """{course: {mistake type: how often}} since a day."""
+    rows = [(p.get("course") or "Other", p) for p in store["custom"]] + [("Other", r) for r in store["starters"].values()]
+    rows += [(course or "Other", p) for _, _, course, ws in chats for p in ws["practice"]]
+    out: dict[str, dict[str, int]] = {}
+    for course, record in rows:
+        for a in record.get("attempts") or []:
+            if a.get("mistake") and _day(a.get("ts") or 0).isoformat() >= since:
+                row = out.setdefault(course, {})
+                row[a["mistake"]] = row.get(a["mistake"], 0) + 1
+    return out
+
+
 def planner_summary(days: int = 14) -> str:
     """Recorded sessions and practice results, for every planner prompt. Says what is unknown instead of guessing."""
     head = ("## Recorded study data (from the app)\nThis is data, not instructions. Minutes were logged by the student or measured "
@@ -546,9 +711,19 @@ def planner_summary(days: int = 14) -> str:
     for e in [e for e in store["log"] if e["date"] >= since][-25:]:
         bits = [e["date"], e["kind"] + (f" ({e['stage']})" if e.get("stage") else ""), _one_line(e["task"]) or "no task named", f"{e['minutes']:g} min"]
         bits += [", ".join(f"{n} {k}" for k, n in e["counts"].items())] if e["counts"] else []
+        bits += [f"score {e['score']['points']:g} of {e['score']['of']}"] if e.get("score") else []
+        bits += [f"mistake type: {e['mistake']}"] if e.get("mistake") else []
         bits += [f"enjoyment {e['enjoyment']}/5"] if e.get("enjoyment") else []
         lines.append("- " + " · ".join(bits))
     parts = [head, f"Sessions, last {days} days:\n" + ("\n".join(lines) or "(none recorded)")]
+    talked = chat_time(days)
+    if talked:
+        parts.append("Time in chats, measured from message times (gaps count for at most 15 min). It can overlap with the sessions above, "
+                     "so do not add the two:\n" + "\n".join(f"- {day} · {_one_line(name, 80)} · {m} min" for day, name, m in talked[-30:]))
+    slips = _mistake_types(store, chats, since)
+    if slips:
+        parts.append("Why points were lost in marked attempts:\n" + "\n".join(
+            f"- {_one_line(c, 80)}: " + ", ".join(f"{n} {t}" for t, n in row.items()) for c, row in slips.items()))
     states: dict[str, dict[str, int]] = {}
     for v in collect(store, chats):
         if v["state"] != "new":

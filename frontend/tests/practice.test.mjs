@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, pickSession, questionNumber, quizRound, tutorQuestion } from '../src/practice.js'
-import { daySizes, firstAction, fitDay, parseDays, withCarried } from '../src/today.js'
+import { clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, tutorQuestion } from '../src/practice.js'
+import { aloneFirst, appLink, daySizes, firstAction, fitDay, isProject, parseDays, soloMessage, stillOpen } from '../src/today.js'
 
 const PLAN = `---
 hours_per_day: 2
@@ -17,30 +17,79 @@ hours_per_day: 2
 - [ ] **History** · [Mock exam](file:///c.pdf) · **Q4** · ~50 min: maps
 `
 
-test('unfinished tasks are carried once, with their own line number', () => {
-  const tasks = withCarried(parseDays(PLAN), '2022-02-16')
-  assert.deepEqual(tasks.map((t) => [t.head.split(' · ')[0], !!t.from]), [['Botany', true], ['Pottery', false], ['Music', false], ['History', false]])
-  assert.equal(PLAN.split('\n')[tasks[0].line - 1], tasks[0].raw)
-  assert.equal(withCarried(parseDays(PLAN), '2022-03-20').length, 0) // too old to carry
+const LONG_DAY = `### Mon 14 Feb 2022
+- [ ] [Lab 2 Kiln.java](file:///labs/lab2/src/Kiln.java) **Lab 2, last part** (~90 min, alone first): Finish \`fire()\`.
+- [x] [Botany, 3 May 2021](file:///b%20c/paper.pdf) **Q4** (~60 min, new, with help): Draw it.
+- [ ] [Music quiz](#/practice/quiz/30) **Q30–44** (~30 min, quiz): Answer first.
+- [ ] [History](file:///h.pdf) **Q1** (~60 min, extra): Only on a longer day.
+- [ ] [Latin](file:///l.pdf) **Q2** (~60 min, extra)
+### Tue 15 Feb 2022
+- [ ] [Latin](file:///l.pdf) **Q3** (~60 min, alone first): Read it.
+`
+const names = (tasks) => tasks.map((t) => t.head.split(' · ')[0])
+
+test('earlier unfinished tasks stay in the queue, once, with their own line number', () => {
+  const open = stillOpen(parseDays(PLAN), '2022-02-16')
+  assert.deepEqual(names(open), ['Botany']) // the Music task is planned again today
+  assert.equal(PLAN.split('\n')[open[0].line - 1], open[0].raw)
+  assert.equal(stillOpen(parseDays(PLAN), '2022-03-20').length, 0)
 })
 
-test('a short day keeps exam work and drops the lab', () => {
-  const tasks = withCarried(parseDays(PLAN), '2022-02-16')
-  const day = fitDay(tasks, 100)
-  assert.deepEqual(day.now.map((t) => [t.head.split(' · ')[0], t.slice, t.partial]), [['Botany', 40, false], ['Music', 30, false], ['History', 30, true]])
-  assert.deepEqual(day.later.map((t) => t.head.split(' · ')[0]), ['Pottery'])
-  assert.deepEqual(fitDay(tasks, 20).now.map((t) => t.slice), [20])
-  assert.equal(fitDay(tasks, 0).now.length, 0)
+test('extra tasks are never owed', () => {
+  assert.deepEqual(names(stillOpen(parseDays(LONG_DAY), '2022-02-15')), ['Lab 2 Kiln.java Lab 2, last part', 'Music quiz Q30–44'])
 })
 
-test('day sizes are capped to the budget', () => {
-  assert.deepEqual(daySizes(0).map((s) => s.value), [20, 100, 180])
-  assert.deepEqual(daySizes(120).map((s) => s.value), [20, 100, 120])
-  assert.deepEqual(daySizes(60).map((s) => s.label), ['Minimum 20 min', 'Budget 60 min'])
+test('a day follows the order of the plan, and a longer day adds the extra tasks', () => {
+  const tasks = parseDays(LONG_DAY)[0].tasks
+  assert.deepEqual(tasks.map((t) => [t.mins, t.mode, t.extra]), [[90, 'alone first', false], [60, 'new, with help', false], [30, 'quiz', false], [60, 'extra', true], [60, 'extra', true]])
+  const day = (size) => fitDay(tasks, size).now.map((t) => t.head.split(' ')[0])
+  assert.deepEqual(day(180), ['Lab', 'Music'])
+  assert.deepEqual(day(240), ['Lab', 'Music', 'History'])
+  assert.deepEqual(day(300), ['Lab', 'Music', 'History', 'Latin'])
+  assert.equal(fitDay(tasks, 180).later.length, 2)
+  const today = parseDays(PLAN)[1].tasks
+  assert.deepEqual(fitDay(today, 100).now.map((t) => [t.head.split(' · ')[0], t.slice, t.partial]), [['Pottery', 60, false], ['Music', 30, false], ['History', 10, true]])
+})
+
+test('day sizes start at the planned hours', () => {
+  assert.deepEqual(daySizes(180).map((s) => s.label), ['3 h', '4 h', '5 h'])
+  assert.deepEqual(daySizes(90).map((s) => [s.value, s.label]), [[90, '1.5 h'], [150, '2.5 h'], [210, '3.5 h']])
+  assert.equal(daySizes(0)[0].value, 120)
+})
+
+test('a task knows where its work happens', () => {
+  const [lab, paper, quiz] = parseDays(LONG_DAY)[0].tasks
+  assert.deepEqual([lab, paper, quiz].map(isProject), [true, false, false])
+  assert.deepEqual([lab, paper, quiz].map(aloneFirst), [true, false, false])
+  assert.deepEqual([lab, paper, quiz].map(appLink), ['', '', '#/practice/quiz/30'])
+  assert.equal(paper.head, 'Botany, 3 May 2021 Q4')
+  assert.match(firstAction(paper), /^Open Botany, 3 May 2021 and/)
+})
+
+test('a solo attempt asks for marking, or for a full explanation when stuck', () => {
+  const [lab, paper] = parseDays(LONG_DAY)[0].tasks
+  assert.match(soloMessage(paper, { minutes: 20, answer: 'x = 2' }), /20 minutes[^]*x = 2[^]*every part[^]*Mistake type:/)
+  assert.match(soloMessage(lab, { minutes: 5, project: true }), /project files[^]*run the tests/)
+  const stuck = soloMessage(paper, { minutes: 9, stuck: true })
+  assert.match(stuck, /I'm stuck[^]*nothing written yet[^]*Explain that part fully/)
+  assert.doesNotMatch(stuck, /examiner/)
+})
+
+test('a practice address can name the first question or a paper', () => {
+  assert.deepEqual(practiceRoute('quiz/30'), { tab: 'quiz', rest: '30' })
+  assert.deepEqual([practiceRoute('due'), practiceRoute(''), practiceRoute('mistakes/Paper 1/2')], [{ tab: 'due', rest: '' }, { tab: '', rest: '' }, { tab: 'mistakes', rest: 'Paper 1/2' }])
+})
+
+test('exam mistakes are grouped by course, retained ones last', () => {
+  const items = [{ from_exam: true, course: 'Botany', state: 'retained', key: 1 }, { from_exam: true, course: 'Botany', state: 'new', key: 2 },
+    { from_exam: true, course: 'Botany', state: 'retry', key: 3 }, { from_exam: false, course: 'Botany', key: 4 }, { from_exam: true, course: '', state: 'new', key: 5 }]
+  const got = mistakesByCourse(items)
+  assert.deepEqual(Object.fromEntries(Object.entries(got).map(([c, l]) => [c, l.map((x) => x.key)])), { Botany: [3, 2, 1], Other: [5] })
+  assert.deepEqual(Object.keys(mistakesByCourse(items, 'botany')), ['Botany'])
 })
 
 test('a task starts with a named place', () => {
-  assert.match(firstAction({ head: 'Botany · Paper A · Q2 · ~40 min' }), /^Open Paper A, Q2 and/)
+  assert.match(firstAction({ head: 'Botany · Paper A · Q2 · ~40 min', place: '' }), /^Open Paper A, Q2 and/)
 })
 
 test('a session holds the due questions that fit, at least one', () => {

@@ -32,52 +32,52 @@ export function parseDays(src) {
     const t = line.match(/^\s*[-*] \[([ xX])\]\s+(.*)$/)
     if (t && cur) {
       const text = t[2].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\*\*/g, '')
+      const [label, ...rest] = text.split(/:\s/)
+      // "(~90 min, alone first)" at the end of the name: the minutes and how to work
+      const bracket = label.match(/\s*\(\s*(?:~|about|up to)\s*\d+\s*min\s*(?:,\s*([^)]*))?\)\s*$/i)
+      const mode = bracket?.[1]?.trim() || ''
       // A whole-block budget takes precedence over estimates for subparts or fallbacks.
       const block = text.match(/\b(?:up to|about)\s+(\d+)\s*min/i)
       const mins = Number(block?.[1] || text.match(/~\s*(\d+)\s*min/i)?.[1] || 0)
-      const [head, ...rest] = text.split(/:\s/)
-      cur.tasks.push({ raw: line, line: i + 1, done: t[1] !== ' ', text, head, detail: rest.join(': '), mins })
+      cur.tasks.push({
+        raw: line, line: i + 1, done: t[1] !== ' ', text, head: bracket ? label.slice(0, bracket.index) : label, detail: rest.join(': '), mins, mode,
+        place: t[2].match(/\[([^\]]+)\]\([^)]+\)/)?.[1] || '', link: t[2].match(/\]\(([^)]+)\)/)?.[1] || '',
+        extra: /\bextra\b/i.test(mode),
+      })
     }
   })
   return days
 }
 
-/** The day sizes, capped to the daily budget (minutes, or 0 when unknown). Sizes the cap makes equal are shown once. */
+/** The day sizes in minutes: the planned day, and one or two hours more. `budget` is the plan's daily time (0 = unknown). */
 export function daySizes(budget) {
-  const out = []
-  for (const [label, minutes] of [['Minimum', 20], ['Target', 100], ['Full', 180]]) {
-    const value = budget > 0 ? Math.min(minutes, budget) : minutes
-    if (!out.some((o) => o.value === value)) out.push({ value, label: `${value < minutes ? 'Budget' : label} ${value} min` })
-  }
-  return out
+  const base = budget > 0 ? budget : 120
+  return [0, 60, 120].map((more) => ({ value: base + more, label: `${Number(((base + more) / 60).toFixed(1))} h` }))
 }
 
-const isLab = (t) => /\blabs?\b|\blaborator(y|ies)\b/i.test(t.text) && !/\b(exam|mock)\b/i.test(t.text)
-const urgent = (t) => /\b(deadline|submission due|due today)\b/i.test(t.text)
-
-/** Today's tasks plus unfinished ones from the last two weeks, oldest first. A task the planner already moved to today
- *  or later is not listed twice. */
-export function withCarried(days, todayIso) {
+/** Unfinished tasks from the last two weeks, oldest first. They wait in their course's queue: nothing is owed. Extra
+ *  tasks and tasks that are planned again are left out. */
+export function stillOpen(days, todayIso) {
   const limit = new Date(`${todayIso}T12:00`)
   limit.setDate(limit.getDate() - 14)
   const planned = new Set(days.filter((d) => d.date >= todayIso).flatMap((d) => d.tasks.map((t) => t.text)))
-  const carried = new Map()
+  const open = new Map()
   for (const d of days) {
     if (d.date >= todayIso || d.date < iso(limit)) continue
-    for (const t of d.tasks) if (!t.done && !planned.has(t.text) && !carried.has(t.text)) carried.set(t.text, { ...t, from: d.label })
+    for (const t of d.tasks) if (!t.done && !t.extra && !planned.has(t.text) && !open.has(t.text)) open.set(t.text, { ...t, from: d.label })
   }
-  return [...carried.values(), ...(days.find((d) => d.date === todayIso)?.tasks || [])]
+  return [...open.values()]
 }
 
-/** Choose what fits in `minutes`. Labs only get what exam work leaves. The last task can be cut to a first part
- *  (`slice` minutes); a task without an estimate gets no invented one (`slice` is what is left of the day). */
-export function fitDay(tasks, minutes) {
-  const open = tasks.filter((t) => !t.done)
-  let left = minutes
+/** Today's tasks for a day of `size` minutes, in the plan's order: first the planned ones, then the extra ones a longer
+ *  day has room for. The last one can be cut to a first part (`slice` minutes); a task without an estimate gets no
+ *  invented one (`slice` is what is left of the day). */
+export function fitDay(tasks, size) {
+  let left = size - tasks.filter((t) => t.done).reduce((sum, t) => sum + t.mins, 0)
   const now = []
   const later = []
-  const priority = (t) => urgent(t) ? 0 : isLab(t) ? 2 : 1
-  for (const t of open.sort((a, b) => priority(a) - priority(b))) {
+  const open = tasks.filter((t) => !t.done)
+  for (const t of [...open.filter((x) => !x.extra), ...open.filter((x) => x.extra)]) {
     if (left < 5) { later.push(t); continue }
     const slice = t.mins ? Math.min(t.mins, left) : left
     now.push({ ...t, slice, partial: !t.mins || t.mins > slice })
@@ -86,9 +86,31 @@ export function fitDay(tasks, minutes) {
   return { now, later, done: tasks.filter((t) => t.done) }
 }
 
+/** The app's own page a task links to ("#/practice/quiz/30"), or "" when it links to a file. */
+export const appLink = (t) => (t.link.startsWith('#/') ? t.link : '')
+
+/** Whether the task's file is in a code project (a source file or a README), so the work is code and not a written answer. */
+export const isProject = (t) => /\.(java|py|c|h|cpp|hpp|js|jsx|ts|tsx|go|rs|kt|swift|cs|sql|xml|gradle)$|\/readme\.md$/i.test(t.link)
+
+/** Tasks the plan wants tried without help. */
+export const aloneFirst = (t) => /\b(alone|exam conditions|no ai)\b/i.test(`${t.mode} ${t.head}`)
+
 /** The first physical action for a task line "Course · Source · Q1–3 · ~40 min: what it covers". */
 export function firstAction(t) {
   const [, ...parts] = t.head.split(' · ')
-  const where = parts.filter((p) => !/(?:~|up to|about)\s*\d+\s*min/i.test(p)).join(', ')
+  const where = parts.filter((p) => !/(?:~|up to|about)\s*\d+\s*min/i.test(p)).join(', ') || t.place
   return `${where ? `Open ${where}` : 'Open the material'} and write down what the first part asks.`
+}
+
+/** The message that hands a solo attempt to the Tutor: to be marked, or explained when the student is stuck. */
+export function soloMessage(t, { minutes, answer = '', stuck = false, project = false }) {
+  const work = answer.trim() || (project ? 'My work is in the project files.' : '(see the attachments)')
+  return [
+    `I worked alone on this task from my plan for ${minutes} minutes: ${t.text}`,
+    stuck ? `I'm stuck. This is as far as I got:\n\n${answer.trim() || '(nothing written yet)'}` : `My answer:\n\n${work}`,
+    stuck
+      ? 'Start from the question and the point where I stopped. Explain that part fully, no hints, then tell me what to do next.'
+      : `Mark it like an examiner, part by part${project ? ' (read my code and run the tests)' : ', against the official solution if there is one'}. Check that I answered every part of the question. Say what is right, what the first mistake is and how to correct it, then what to do next.`,
+    `${stuck ? 'Finish' : 'End'} with one line "Mistake type:" and one of: concept, method, condition, calculation, syntax, incomplete, none.`,
+  ].join('\n\n')
 }

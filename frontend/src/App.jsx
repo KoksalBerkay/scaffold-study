@@ -13,6 +13,7 @@ import SettingsView from './views/SettingsView'
 import NotesView from './views/NotesView'
 import ChatView from './views/ChatView'
 import PracticeView from './views/PracticeView'
+import SoloView, { startSolo } from './views/SoloView'
 
 /** A window opened before a rebuild asks for a file that is gone: offer a reload instead of a blank page. */
 const ToolsMissing = () => (
@@ -112,9 +113,9 @@ function Shell() {
     return () => es?.close()
   }, [toast, loadChats])
 
-  const newChat = async (firstMessage, meta) => {
+  const newChat = async (firstMessage, meta, attachments) => {
     const c = await api('/api/chats', { method: 'POST', body: meta || {} })
-    setPending(firstMessage || null)
+    setPending(firstMessage || attachments?.length ? { text: firstMessage || '', attachments } : null)
     await loadChats()
     go('chat', c.id)
   }
@@ -124,9 +125,10 @@ function Shell() {
     const link = clean.match(/\]\((file:\/\/[^)]+)\)/)?.[1]
     const text = clean.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\*\*/g, '')
     const limit = minutes > 0 ? ` I have ${minutes} minutes. Choose a useful stopping point within that time.` : ''
-    newChat(`I want to study this task from my plan: ${text}\n\nStart with the objective and the first meaningful decision. Use my previous work if available. Teach unfamiliar ideas as needed and let me try familiar ones.${limit}`,
+    newChat(`I want to study this task from my plan: ${text}\n\nStart with the question itself and the point where I stopped, if I worked on it before. Then the first decision. Teach unfamiliar ideas as needed and let me try familiar ones.${limit}`,
       { task: text, pinned_files: link ? [link] : [], title: text.slice(0, 70) })
   }
+  const soloTask = (t) => { startSolo(t); go('solo') }
 
 
   const tutor = models?.roles?.tutor
@@ -180,7 +182,8 @@ function Shell() {
         </div>
       </aside>
       <main className="main">
-        {route.view === 'plan' && <PlanView onStudy={studyTask} />}
+        {route.view === 'plan' && <PlanView onStudy={studyTask} onSolo={soloTask} />}
+        {route.view === 'solo' && <SoloView onAsk={newChat} />}
         {route.view === 'practice' && <PracticeView tab={route.arg} onAsk={newChat} />}
         {hasLocalTools && route.view === 'tools' && <Suspense fallback={<div className="center muted">Loading…</div>}><ToolsView tool={route.arg} /></Suspense>}
         {route.view === 'notes' && <NotesView initial={route.arg} />}

@@ -20,14 +20,19 @@ PLANNING_RULES = """
 
 ## Realistic planning (added by the app)
 These rules win over "fill each day". The student's own explicit wishes win over these rules.
-- Day sizes: the app lets the student choose a minimum day (about 20 min), a target day (about 100 min) or a full day (about 180 min), always capped to their daily time budget. Plan for the target, never above the full size or the budget. Do not write three versions: order each day's tasks by value, so that the first task alone makes a useful 20 minutes and the first 100 minutes make sense on their own.
+- Day sizes: plan every day for the daily time budget (hours_per_day in the Quick Plan). The app also lets the student choose a day that is one or two hours longer. For those hours add up to two more tasks of about 60 minutes at the end of the day, with the word "extra" in the time bracket: (~60 min, extra). Extra tasks are never owed: do not carry them over and do not mention them when they are not done.
+- Order: the app shows the day's tasks in the order you write them. Put the most valuable one first, so that a day that falls apart after one task was still useful.
 - Actionable starts: every task names the exact file, the question or pages, and after the minutes what to do first.
 - Priorities: tasks with explicit due dates first, upcoming exam preparation second, and assignments without deadlines third. Use actual dates, honor the student's stated priorities, and do not assume a task belongs to a particular course.
-- Missed days: the app already shows unfinished tasks on the next day without changing the files. When you reschedule, spread them over the coming days, never stack them on one day, and do not comment on the delay.
+- Priority levels: when the plan files give exams a level (for example must pass, good chance, extra chance), a lower level never takes time from a higher one, not even when its exam comes first. If time is short, cut the lowest level first.
+- Decisions that belong to the student: which exams they sit, the priority levels, exam dates, the daily hours, and dropping a course. Never change these, or anything under a "Decisions" heading in the plan files, on your own. If a change looks wise, ask one short question, say what you would change and why, and leave the files as they are until they answer.
+- Check-ins are small: update the Quick Plan, and add one line for the day to the done log (the "Done" section of the Study Plan, or of the Quick Plan if there is none). Do not rewrite the other files at a check-in. Change them only for new facts (a new date, a decision, a new week), and then only the lines concerned.
+- Partial work counts. Write where it stopped and the minutes, and plan only what is left.
+- Missed tasks go back into their course's queue, in their old place, and are planned again when it is that course's turn. Never stack them on the next day, never keep a list of missed or overdue tasks, and do not comment on the delay.
 - Estimate by stage, and say which one you used: first encounter (learning it: 3-5 times the exam time), guided (solving it with help: 2-3 times), independent (solving it alone: 1-1.5 times), retry of a mistake (short: up to 1 time). One question can need several stages on different days. Reading a solution completes none of them.
-- Use recorded minutes for calibration, compared only with the same stage. Never invent a duration: a task without recorded or reported minutes has an unknown duration.
+- Use recorded minutes for calibration, compared only with the same stage. Chat time is measured from message times: it is real study time even when the student reported nothing. Never invent a duration: a task without recorded, measured or reported minutes has an unknown duration.
 - Enjoyment ratings are optional. Use them only to choose between equally useful tasks or to vary a day.
-- Keep the Quick Plan format exactly as it is: the same headings, one checklist line per task, "~N min". Add no sections for day sizes or stages.
+- Keep the Quick Plan format exactly as it is: the same headings, one checklist line per task, "~N min". Add no sections for day sizes or stages. Multiple-choice quiz tasks may link to the app's quiz with #/practice/quiz/ followed by the first question number. Retries of questions from a graded exam may link to #/practice/mistakes/ followed by the paper's date, with %20 for spaces.
 """
 
 

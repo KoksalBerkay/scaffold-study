@@ -166,7 +166,7 @@ export function Pitch({ compact }) {
         ))}
       </div>
       <p>
-        Scaffold <b>plans your semester from your real past exams</b> and <b>teaches you step by step</b>, without handing you the answer.
+        Scaffold <b>plans your semester from your real past exams</b> and <b>lets you try it alone first</b>, then marks and explains it.
         {' '}A second AI <b>reviews every lesson before you see it</b>, and everything you learn becomes <b>clean notes you keep</b>.
       </p>
     </div>

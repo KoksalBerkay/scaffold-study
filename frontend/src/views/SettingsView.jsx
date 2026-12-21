@@ -14,7 +14,7 @@ const ROLE_INFO = {
 }
 const PROMPT_INFO = {
   planner_chat: 'Planner conversation', planner: 'Study planner', plan_updater: 'Plan updater', tutor: 'Tutor', reviewer: 'Reviewer',
-  notetaker: 'Note-taker', notes_agent: 'Notes agent', notes_reviewer: 'Notes reviewer', memory_updater: 'Memory updater', summary: 'Chat summary', math: 'Math formatting (shared)', teaching: 'Teaching style (shared)',
+  notetaker: 'Note-taker', notes_agent: 'Notes agent', notes_reviewer: 'Notes reviewer', memory_updater: 'Memory updater', summary: 'Chat summary', math: 'Math formatting (shared)', teaching: 'Teaching style (shared)', marker: 'Solo answer marking',
 }
 const SECTIONS = [
   { id: 'models', label: 'Models', icon: Cpu },
@@ -270,6 +270,7 @@ function Folders({ settings, save }) {
         <label className="check-row"><input type="checkbox" checked={settings.review} onChange={(e) => save({ review: e.target.checked })} /> Review tutor replies before showing them</label>
         <label className="check-row"><input type="checkbox" checked={settings.fast_path !== false} disabled={!settings.review} onChange={(e) => save({ fast_path: e.target.checked })} /> Skip the review for routine “okay, next” replies that contain nothing new to check</label>
         <label className="check-row"><input type="checkbox" checked={settings.auto_notes} onChange={(e) => save({ auto_notes: e.target.checked })} /> Write notes automatically</label>
+        <label className="check-row"><input type="checkbox" checked={!!settings.notes_for_projects} disabled={!settings.auto_notes} onChange={(e) => save({ notes_for_projects: e.target.checked })} /> Also in chats about a code project (labs, exam projects)</label>
       </div>
       {pick && <FolderPicker initial={settings[pick] || settings.notes_path_effective} onClose={() => setPick(null)} onPick={(p) => { save({ [pick]: p }); setPick(null) }} />}
     </div>

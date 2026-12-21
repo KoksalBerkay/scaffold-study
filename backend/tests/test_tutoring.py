@@ -1,4 +1,5 @@
 """The fast path, the review loop around it, and the teaching style reaching both kinds of Tutor and the Reviewer."""
+import json
 import unittest
 from unittest import mock
 
@@ -71,6 +72,31 @@ class ReviewLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 1)
 
 
+class OnlyWrongRepliesAreBlocked(unittest.IsolatedAsyncioTestCase):
+    async def loop(self, *types):
+        review, revised = {"rounds": [], "student_note": ""}, []
+        issues = [{"type": t, "where": "x", "fix": "y"} for t in types]
+        replies = [f'{{"verdict": "revise", "student_note": "n", "issues": {json.dumps(issues)}}}', '{"verdict": "approve", "issues": []}']
+
+        async def revise(fb, n):
+            revised.append(fb)
+            yield ("result", "Better.")
+        with mock.patch.object(llm, "complete", mock.AsyncMock(side_effect=replies)):
+            async for _ in chat.review_loop("The answer is 7.", {"content": "Help"}, PRIOR, "", [], None, {"review": True},
+                                            lambda kind, text, **k: {"type": "activity"}, revise, review):
+                pass
+        return revised, review
+
+    async def test_helping_too_much_goes_through(self):
+        revised, review = await self.loop("gave_answer", "completeness", "clarity")
+        self.assertEqual((revised, review["final"], review["student_note"]), ([], "approved", ""))
+
+    async def test_a_wrong_reply_is_sent_back_without_the_other_points(self):
+        revised, _ = await self.loop("gave_answer", "correctness")
+        self.assertEqual(len(revised), 1)
+        self.assertNotIn("gave_answer", revised[0])
+
+
 class TeachingStyle(unittest.TestCase):
     def test_tutor_and_reviewer_share_it(self):
         style = config.default_prompt("teaching").strip()
@@ -78,7 +104,9 @@ class TeachingStyle(unittest.TestCase):
             text = config.render_prompt(name)
             self.assertIn(style, text)
             self.assertNotIn("{{", text)
-        self.assertNotIn("Asking for the answer is NOT permission", config.render_prompt("reviewer"))
+        self.assertNotIn("gave_answer", config.render_prompt("reviewer"))
+        for rule in ("Open with the question", "means explain", "Verdict, then what is next"):
+            self.assertIn(rule, style)
 
     def test_linked_codex_gets_it_once_until_it_changes(self):
         meta = {"codex": {}}

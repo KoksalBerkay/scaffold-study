@@ -524,11 +524,12 @@ def _short_cmd(cmd: str) -> str:
 
 
 async def run_turn(info: dict, prompt: str, images: list[str], model: str | None, effort: str | None):
-    """Send one message into the thread. Yields ("event", dict) for live progress and finally ("final", text)."""
+    """Send one message into the thread. Yields ("event", dict) for live progress and finally ("final", text).
+    Without an info["id"] a new thread is started in info["cwd"]: its id is yielded as ("thread", id) and set in `info`."""
     if not shutil.which("codex"):
         raise LLMError("Codex CLI not found. Install it and run `codex login`.")
     cwd = info.get("cwd") if info.get("cwd") and Path(info["cwd"]).is_dir() else str(Path.home())
-    args = ["codex", "exec", "resume", "--skip-git-repo-check", "--json"]
+    args = ["codex", "exec", *(["resume"] if info.get("id") else []), "--skip-git-repo-check", "--json"]
     if model:
         args += ["-m", model]
     imgs = [p for p in images or [] if Path(p).exists()]
@@ -537,7 +538,7 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
     args += ["-c", 'sandbox_mode="workspace-write"']  # a flag after -i ends the image list
     if effort:
         args += ["-c", f'model_reasoning_effort="{effort}"']
-    args += [info["id"], "-"]
+    args += [info["id"], "-"] if info.get("id") else ["-"]
     proc = await asyncio.create_subprocess_exec(*args, cwd=cwd, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                 limit=64 * 1024 * 1024)
@@ -580,7 +581,10 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
             kind = ev.get("type")
             item = ev.get("item") or {}
             itype = item.get("type")
-            if kind == "item.completed" and itype == "agent_message":
+            if kind == "thread.started" and not info.get("id") and ev.get("thread_id"):
+                info["id"] = ev["thread_id"]
+                yield ("thread", info["id"])
+            elif kind == "item.completed" and itype == "agent_message":
                 if messages:  # the previous message was commentary, not the answer
                     yield ("event", {"kind": "commentary", "text": messages[-1]})
                 messages.append(item.get("text") or "")
@@ -607,12 +611,12 @@ async def run_turn(info: dict, prompt: str, images: list[str], model: str | None
                     yield ("event", {"kind": "warning", "text": msg[:200]})
     except asyncio.TimeoutError:
         proc.kill()
-        _stopped[info["id"]] = time.time()
+        _stopped[info.get("id")] = time.time()
         raise LLMError("Codex took longer than 45 minutes and was stopped.")
     except (asyncio.CancelledError, GeneratorExit):
         if proc.returncode is None:
             proc.kill()
-            _stopped[info["id"]] = time.time()
+            _stopped[info.get("id")] = time.time()
         raise
     finally:
         if pending is not None and not pending.done():

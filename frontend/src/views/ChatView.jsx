@@ -538,6 +538,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   const [cards, setCards] = useState([])
   const upsertCard = useCallback((c) => setCards((cs) => [...cs.filter((x) => x.id !== c.id), c]), [])
   const [ctx, setCtx] = useState(null)
+  const [autoNotesHere, setAutoNotesHere] = useState(true)
   const [drag, setDrag] = useState(false)
   const [matPicker, setMatPicker] = useState(false)
   const [settings, setSettings] = useState(null)
@@ -572,12 +573,13 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   useEffect(() => {
     load().then((c) => {
       if (c.running) { track(); return }
+      setAutoNotesHere(c.auto_notes_here !== false)
       const last = c.messages?.[c.messages.length - 1]
       if (last && last.role === 'user') setFailed(c.meta?.last_error || 'This answer was interrupted before it finished.')
       if (firstMessage && !sentFirst.current && c.messages.length === 0) {
         sentFirst.current = true
         onConsumedFirst?.()
-        send(firstMessage, [])
+        send(firstMessage.text, firstMessage.attachments || [])
       }
     })
   }, [chatId]) // eslint-disable-line
@@ -874,8 +876,8 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             <button className={`toggle ${settings.review ? 'on' : ''}`} onClick={() => toggleSetting('review')} title="A second agent checks tutor replies. Routine steps can skip review in Settings.">
               <ShieldCheck size={14} /> Review {settings.review ? 'on' : 'off'}
             </button>
-            <button className={`toggle ${settings.auto_notes ? 'on' : ''}`} onClick={() => toggleSetting('auto_notes')} title="Write notes automatically">
-              <BookOpen size={14} /> Auto-notes {settings.auto_notes ? 'on' : 'off'}
+            <button className={`toggle ${settings.auto_notes ? 'on' : ''}`} onClick={() => toggleSetting('auto_notes')} title={autoNotesHere ? 'Write notes automatically' : 'Labs and exam projects get no automatic notes. /notes still works, and Settings can turn them on.'}>
+              <BookOpen size={14} /> Auto-notes {!settings.auto_notes ? 'off' : autoNotesHere ? 'on' : 'off for projects'}
             </button>
             {catalog && chat?.codex && (
               <ModelPicker compact catalog={{ codex: catalog.codex }} value={{ provider: 'codex', model: chat.codex.model, effort: chat.codex.effort }} align="right" onChange={setCodexModel} />

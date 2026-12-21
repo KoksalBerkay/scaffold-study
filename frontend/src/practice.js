@@ -8,6 +8,25 @@ export const MARKS = [
 ]
 export const COUNT_LABEL = { independent: 'alone', guided: 'with help', missed: 'missed', correct: 'correct', wrong: 'wrong', blank: 'blank' }
 
+export const MISTAKE_LABEL = { concept: 'The idea itself', method: 'Wrong approach', condition: 'Missed a condition or a part', calculation: 'Calculation slip', syntax: 'Syntax or notation', incomplete: 'Not finished' }
+export const VERDICT_LABEL = { correct: 'Correct', partly: 'Partly right', wrong: 'Not right yet', stuck: 'Explained' }
+export const LONG = 5 // minutes: a longer question that was missed comes back tomorrow, not in the same session
+
+/** "quiz/30" → { tab: 'quiz', rest: '30' }: the first question. "mistakes/Paper 1" names a paper or a course. */
+export function practiceRoute(arg) {
+  const [tab, ...rest] = String(arg || '').split('/')
+  return { tab, rest: rest.join('/') }
+}
+
+/** Mistakes from graded exams, by course: { course: items }, the ones not retained yet first. `only`: part of the course or source. */
+export function mistakesByCourse(items, only = '') {
+  const out = {}
+  const wanted = (x) => x.from_exam && `${x.course} ${x.source}`.toLowerCase().includes(only.toLowerCase())
+  for (const it of items.filter(wanted)) (out[it.course || 'Other'] ||= []).push(it)
+  for (const list of Object.values(out)) list.sort((a, b) => (a.state === 'retained') - (b.state === 'retained') || (b.state === 'retry') - (a.state === 'retry'))
+  return out
+}
+
 /** The first due questions that fit in the minutes (the server sorts them). Always at least one. */
 export function pickSession(items, minutes) {
   const out = []

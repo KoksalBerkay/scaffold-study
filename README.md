@@ -26,9 +26,10 @@
 | ⏱️ **Real time estimates** | Minutes come from the material itself (points, exam length, question type, how new the topic is), not "90 min per block". Logging progress recalibrates them. |
 | ✅ **Daily check-in** | Each day mark tasks as *done*, *took a different time* or *skipped* (or "I didn't study today") and press **Update my plan**. Or just tell the Planner in its chat. It reschedules and recalibrates every file. **Study this** opens a tutor chat on that exact exercise. |
 | 🧑‍🏫 **Tutor** | Groups routine work, pauses at decisions and gives direct solutions on request. The exercise workspace keeps your current solution and next step visible. Pin a field to keep it through automatic updates. |
-| 🔍 **Reviewer** | Checks substantive replies before you see them. Disable the fast path in Settings to review short routine continuations too. |
-| **Practice** | Revisit skills from your chats, add questions, retry mistakes and run timed exams. A later independent success can mark a skill retained. Multiple-choice rounds use a compatible local PDF with a numbered answer key. |
-| **Flexible days** | Choose a minimum, target or full day. The day view carries unfinished tasks forward without rewriting the weekly file. Log real minutes and optionally rate the session. |
+| 🔍 **Reviewer** | Checks substantive replies for mistakes before you see them. It only sends back what is wrong, never a reply for helping too much. Disable the fast path in Settings to review short routine continuations too. |
+| **Solo and practice** | Work alone with a timer and an answer box. Help stays closed until you hand in or press “I'm stuck”; then the tutor marks every part and names the type of mistake. Revisit skills from your chats, retry questions you lost points on in graded exams, and run timed exams with a penalty for wrong answers. A later independent success marks a skill retained. Multiple-choice rounds use a compatible local PDF with a numbered answer key. |
+| **Flexible days** | Today follows the order of your plan. Choose the planned hours or one or two more, which adds the tasks marked `extra`. Partial work counts, and what you miss goes back in its queue: there is no backlog. |
+| **Labs and projects** | A task whose file is in a code project gets its own new Codex chat inside that project, and no automatic notes unless you want them. |
 | **Optional local add-ons** | Developer-only extensions can be kept in ignored paths. Clean checkouts work when those files are absent. |
 | 🧠 **Personal memory** | Criticise the teaching ("you skipped why this works") and it becomes a lasting rule for **you**: general rules, plus a separate memory for each course. |
 | 📝 **Notes agent per course** | After every reviewed answer, the course's own Notes agent updates your notes (section by section, so nothing you wrote is lost) and a Notes reviewer checks the change. A card under the answer shows what changed; reply to it ("put the derivation first") and the note is fixed and the preference remembered. |
@@ -46,7 +47,7 @@
 
 </div>
 
-Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help sends the question and your choice to the configured tutor. The planner receives summaries of logged study sessions.
+Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help, or handing in an answer for marking, sends the question, the saved answer and your answer to the configured tutor. The planner receives summaries of logged study sessions.
 
 Optional local developer add-ons are excluded from Git and may be absent. The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering.
 
@@ -98,7 +99,7 @@ This runs scripted student conversations through the real app, with the Reviewer
 cd backend && .venv/bin/python -m harness.agent_audit --runs 3 --model=gpt-6-luna --reviewer-model=gpt-6.1-terra
 ```
 
-27 cases, each run several times, check the mistakes students hate: a Reviewer that blocks a correct answer, asks for shorter answers, can't see an earlier screenshot or wants notes written; a Notes agent that loses or deletes content or writes answers the student has not reached; a memory that saves one-off requests. It uses a throwaway workspace, never your data.
+28 cases, each run several times, check the mistakes students hate: a Reviewer that blocks a correct answer, asks for shorter answers, can't see an earlier screenshot or wants notes written; a Notes agent that loses or deletes content or writes answers the student has not reached; a memory that saves one-off requests. It uses a throwaway workspace, never your data.
 
 ## 🧭 Architecture
 

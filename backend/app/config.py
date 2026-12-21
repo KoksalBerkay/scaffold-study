@@ -14,7 +14,7 @@ DEFAULT_PROMPTS = Path(__file__).parent / "prompts"
 
 PROMPT_NAMES = [
     "planner_chat", "planner", "plan_updater", "tutor", "reviewer", "notes_agent", "notes_reviewer",
-    "memory_updater", "summary", "math", "teaching",
+    "memory_updater", "summary", "math", "teaching", "marker",
 ]
 
 ROLES = ["planner", "tutor", "reviewer", "notes", "background"]
@@ -25,6 +25,7 @@ DEFAULT_SETTINGS = {
     "plan_folder": "",  # inside the notes folder; empty = "Study Plan"
     "quiz_file": "",  # multiple-choice PDF, relative to the materials folder; empty = the only one whose name fits (quiz.py)
     "auto_notes": True,
+    "notes_for_projects": False,  # automatic notes also in chats about a code project (a lab, an exam project)
     "review_notes": True,  # the Notes reviewer checks every notes change before it is saved
     "review": True,
     "max_review_rounds": 2,

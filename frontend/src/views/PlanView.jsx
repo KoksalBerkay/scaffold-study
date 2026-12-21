@@ -220,7 +220,7 @@ function weekProgress(src) {
   return { done, all }
 }
 
-export default function PlanView({ onStudy }) {
+export default function PlanView({ onStudy, onSolo }) {
   const toast = useToast()
   const [state, setState] = useState(null)
   const [mode, setMode] = useState('view') // view | wizard | generating
@@ -383,7 +383,7 @@ export default function PlanView({ onStudy }) {
         </div>
       </header>
 
-      <TodayCard quickPlan={state.files['Quick Plan']} budget={budget} practice={practice} onSend={checkIn} onStudy={onStudy} onLogged={loadPractice} />
+      <TodayCard quickPlan={state.files['Quick Plan']} budget={budget} practice={practice} onSend={checkIn} onStudy={onStudy} onSolo={onSolo} onLogged={loadPractice} />
 
       <div className="tabs">
         {allTabs.map((t) => (
@@ -406,8 +406,8 @@ export default function PlanView({ onStudy }) {
           lineOffset={offset}
           onToggle={toggle}
           onWikiLink={(name) => { const t = allTabs.find((x) => x.id === name); if (t) setTab(t.id) }}
-          taskAction={tab === 'Quick Plan' && onStudy ? (raw) => (
-            <button className="btn small study-btn" onClick={() => onStudy(raw)}><Play size={13} /> Study this</button>
+          taskAction={tab === 'Quick Plan' && onStudy ? (raw) => (/\]\(#\//.test(raw) ? null
+            : <button className="btn small study-btn" onClick={() => onStudy(raw)}><Play size={13} /> Study this</button>
           ) : null}
         />
       </div>
@@ -418,7 +418,7 @@ export default function PlanView({ onStudy }) {
             <button className="btn ghost" onClick={() => setLogOpen(false)}>Cancel</button>
             <button className="btn primary" onClick={submitLog} disabled={!logText.trim()}><Sparkles size={16} /> Update my plan</button>
           </>}>
-          <p className="muted">Say what you did and how long it really took. The planner records it in <b>Time Estimates</b>, recalibrates similar questions and moves unfinished work forward.</p>
+          <p className="muted">Say what you did and how long it really took. Part of a task counts too. The planner updates this week; what you did not get to goes back in its queue.</p>
           <textarea autoFocus rows={6} value={logText} onChange={(e) => setLogText(e.target.value)}
             placeholder={'e.g. Practice exam 3: Q1–Q3 done in 35 min. Q4 took 70 min, much longer than planned.\nSkipped the reading today.'} />
           <p className="muted small">Ticked tasks are sent along automatically.</p>

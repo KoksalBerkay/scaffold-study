@@ -1130,3 +1130,12 @@ a.btn { text-decoration: none; }
 .log-time .row { flex-wrap: wrap; }
 .resume-row { display: flex; gap: 10px; padding: 7px 2px; font-size: 13px; color: var(--text-2); text-decoration: none; flex-wrap: wrap; }
 .resume-row:hover b { color: var(--accent); }
+
+/* ============ Solo work ============ */
+.solo-clock { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); }
+.answer-box { display: flex; flex-direction: column; gap: 8px; }
+.answer-box .chip { display: inline-flex; align-items: center; gap: 6px; }
+.practice-images { display: flex; flex-direction: column; gap: 8px; }
+.practice-images img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border); background: #fff; display: block; }
+.today-actions button.lead { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.today-time input.grow { width: auto; min-width: 200px; }

@@ -292,8 +292,40 @@ def create_chat(body: dict = Body(default={})):
             "pinned_files": body.get("pinned_files") or [], "notes_touched": [], "harness": bool(body.get("harness")),
             "badge": body.get("badge"),
             "folder": body.get("folder") if body.get("folder") in {f["id"] for f in load_folders()} else None}
+    if body.get("solo"):
+        meta["solo"] = str(body["solo"])[:40]  # the id of the log entry of the attempt this chat marks (practice.py)
+    if meta["task"] and not meta["harness"]:
+        from . import projects
+        # a lab or an exam project: its own new Codex thread in the project folder, started by the first message
+        thread = projects.new_thread(meta["pinned_files"])
+        if thread:
+            meta["project"] = thread
+        meta["folder"] = meta["folder"] or task_folder(meta)
     save_meta(meta, create=True)
     return meta
+
+
+def task_folder(meta: dict) -> str | None:
+    """The course folder for a chat started from a plan task: the one of earlier chats in the same project, otherwise the
+    one connected to the materials folder the task's file is in."""
+    from . import projects
+    root = projects.chat_project(meta)
+    folders = load_folders()
+    if root:
+        for m in CHATS.glob("*/meta.json"):
+            other = read_json(m)
+            if isinstance(other, dict) and other.get("folder") and (other.get("codex") or {}).get("cwd") == str(root):
+                return other["folder"]
+    base = materials_dir()
+    path = next((p for p in map(projects.link_path, meta.get("pinned_files") or []) if p), None)
+    if not base or not path or base not in path.resolve().parents:
+        return None
+    rel = str(path.resolve().relative_to(base))
+    for f in folders:
+        connected = course_materials_dir({"folder": f["id"]})
+        if connected and rel.startswith(connected.rstrip("/") + "/"):
+            return f["id"]
+    return None
 
 
 @router.get("/api/chats/{cid}")
@@ -305,7 +337,8 @@ def get_chat(cid: str):
     from .notesagent import load_cards
     return {"meta": meta, "messages": msgs, "summary": read_summary(cid), "queue": load_queue(cid),
             "running": jobs.running(f"chat:{cid}"), "context": codexchat.context_of(meta), "notes": load_cards(cid),
-            "workspace": None if meta.get("kind") == "planner" else workspace.public(cid)}
+            "workspace": None if meta.get("kind") == "planner" else workspace.public(cid),
+            "auto_notes_here": auto_notes_here(cid, load_settings())}
 
 
 @router.patch("/api/chats/{cid}")
@@ -662,6 +695,8 @@ TOOL_LABEL = {"search_materials": "Searching your materials for", "read_material
               "read_note": "Opening note", "read_chat_summary": "Checking an earlier chat"}
 ISSUE_LABEL = {"correctness": "Correctness", "completeness": "Missing step", "gave_answer": "Gave the answer away",
                "feedback": "Feedback on your attempt", "memory": "Your preferences", "clarity": "Clarity"}
+# only a wrong reply is sent back: helping too much, too little or in other words never blocks an answer
+NOT_BLOCKING = {"gave_answer", "completeness", "clarity"}
 
 
 def _model_name(role: str) -> str:
@@ -670,8 +705,7 @@ def _model_name(role: str) -> str:
 
 
 REVISE_PROMPT = ("REVIEWER FEEDBACK. Fix every point and return the full revised message for the student, nothing else. "
-                 "Keep all correct teaching from your draft; change only what the points require. "
-                 "Never reveal a result the student has not produced yet, unless they explicitly asked for it:\n")
+                 "Keep all correct teaching from your draft; change only what the points require:\n")
 
 
 RECENT_MAX = 6000  # characters of each recent message the Reviewer sees in full
@@ -723,7 +757,7 @@ async def review_loop(draft: str, user_msg: dict, prior: list[dict], material_us
         verdict = None
         try:
             async for ev in with_heartbeat(llm.complete("reviewer", rsys, [{"role": "user", "content": rin, "images": images}]),
-                                           "reviewing", "Correct? Complete? Not giving the answer away?"):
+                                           "reviewing", "Is everything correct?"):
                 if isinstance(ev, tuple):
                     verdict = parse_json(ev[1])
                 else:
@@ -747,7 +781,9 @@ async def review_loop(draft: str, user_msg: dict, prior: list[dict], material_us
             review["final"] = "best_effort"
             review["student_note"] = "The reviewer's check could not be read, so this answer is unreviewed."
             return
-        issues = [i for i in (verdict.get("issues") or []) if isinstance(i, dict)]
+        issues = [i for i in (verdict.get("issues") or []) if isinstance(i, dict) and i.get("type") not in NOT_BLOCKING]
+        if not issues:
+            verdict = {**verdict, "verdict": "approve", "student_note": ""}
         review["rounds"].append({"verdict": verdict.get("verdict"), "issues": issues})
         if verdict.get("student_note"):
             review["student_note"] = verdict["student_note"]
@@ -952,6 +988,23 @@ def worth_memory(reply: str) -> bool:
     return bool(FEEDBACK_CUES.search(reply or "")) or len(reply or "") > 220
 
 
+def auto_notes_here(cid: str, settings: dict) -> bool:
+    """Chats about a code project (labs, exam projects) get no automatic notes unless the student wants them."""
+    from . import projects
+    return bool(settings.get("notes_for_projects")) or not projects.chat_project(load_meta(cid))
+
+
+MISTAKE_LINE = re.compile(r"mistake type\W{1,6}(\w+)", re.I)
+
+
+def _log_mistake(cid: str, asst: dict):
+    """A chat that marks a solo attempt names the mistake type: keep it with the logged attempt."""
+    from . import practice
+    entry, m = load_meta(cid).get("solo"), MISTAKE_LINE.search(asst.get("content") or "")
+    if entry and m and m[1].lower() in practice.MISTAKES:
+        practice.set_log_mistake(entry, m[1].lower())
+
+
 async def background(cid: str, user_msg: dict, asst: dict):
     from . import notesagent
     llm.usage_var.set(None)  # background work is logged, not added to the answer's count
@@ -959,8 +1012,9 @@ async def background(cid: str, user_msg: dict, asst: dict):
     jobs = [summary_job(cid)]
     if worth_memory(user_msg.get("content", "")):
         jobs.append(memory_job(cid, user_msg, asst, prev_tutor(cid)))
-    if settings.get("auto_notes") and worth_notes(asst):
+    if settings.get("auto_notes") and worth_notes(asst) and auto_notes_here(cid, settings):
         jobs.append(notesagent.after_answer(cid, user_msg, asst))
+    _log_mistake(cid, asst)
     await asyncio.gather(*jobs, return_exceptions=True)
 
 
@@ -1184,7 +1238,7 @@ def _clean_body(body: dict) -> dict:
 def _turn_for(cid: str, body: dict, retry: bool):
     from . import codexchat, planchat
     meta = load_meta(cid)
-    if meta.get("codex"):
+    if meta.get("codex") or meta.get("project"):
         return lambda: codexchat.codex_turn(cid, body, retry=retry)  # noqa: E731
     if meta.get("kind") == "planner":
         return lambda: planchat.planchat_turn(cid, body, retry=retry)  # noqa: E731
