@@ -115,7 +115,7 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
   const body = (t, s) => ({ line: t.line, text: t.raw, head: t.head, status: s.status, minutes: Number(s.minutes) || null, stop: s.stop || '' })
   const clear = (t) => setStateMap((x) => ({ ...x, [key(t)]: {} }))
   const undo = (t) => change('unmark', [{ line: t.line, text: t.raw }], () => clear(t))
-  const recordedFor = (t) => Math.round((practice?.log || []).filter((e) => e.date === todayIso && e.kind === 'study' && e.task === t.head).reduce((sum, e) => sum + e.minutes, 0))
+  const recordedFor = (t) => Math.round((practice?.log || []).filter((e) => e.date === todayIso && (e.kind === 'study' ? e.task === t.head : e.link && e.link === appLink(t))).reduce((sum, e) => sum + e.minutes, 0))
   const due = practice?.items?.filter((i) => i.due).length || 0
 
   const send = () => { onSend(checkInMessage(today ? today.label : nice(new Date()), saved, note)); setNote('') }

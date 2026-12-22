@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowUp, ArrowDown, Paperclip, X, ShieldCheck, ShieldAlert, ChevronDown, Loader2, Check, Image as ImageIcon,
+  ArrowLeft, ArrowUp, ArrowDown, Paperclip, X, ShieldCheck, ShieldAlert, ChevronDown, Loader2, Check, Image as ImageIcon,
   FileText, BookOpen, ClipboardPaste, CalendarCheck, Sparkles, Search, Library, FolderOpen, Square,
   CornerDownRight, Clock3, Layers, Terminal, NotebookPen, MessageSquareReply,
   Undo2, Copy, Pencil, RotateCcw, PanelRight,
 } from 'lucide-react'
+import { wayBack } from '../topicSession'
 import { api, apiRetry, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
 import { FolderPicker, Modal, Pitch, useToast } from '../components/ui'
@@ -554,6 +555,7 @@ function MaterialPicker({ onPick, onClose }) {
 export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChanged }) {
   const toast = useToast()
   const [chat, setChat] = useState(null)
+  const back = wayBack(chatId) // opened from the middle of a topic session
   const [messages, setMessages] = useState([])
   const [text, setText] = useState('')
   const [atts, setAtts] = useState([])
@@ -901,6 +903,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
       <header className="chat-head">
         <div className="chat-title">
           <h2>{chat?.title || 'New chat'}</h2>
+          {back && <a className="btn small primary" href={back}><ArrowLeft size={13} /> Back to your questions</a>}
           {chat?.task && <span className="task-chip"><CalendarCheck size={13} /> From your plan</span>}
           {chat?.badge && <span className={`chat-badge ${/on$/.test(chat.badge) ? 'on' : ''}`}>Test run · {chat.badge}</span>}
           {chat?.codex && <span className="codex-chip" title={`Linked to your Codex chat (folder: ${chat.codex.cwd}). While it is open in the Codex app, the model selected there is used instead of the one here.`}><Terminal size={12} /> Codex chat</span>}

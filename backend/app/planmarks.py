@@ -108,9 +108,11 @@ def recent(store: dict | None = None, days: int = 14) -> list[dict]:
     return [m for m in store["marks"] if m["date"] >= since]
 
 
-def _recorded(store: dict, head: str, today: str) -> float:
-    """Minutes already recorded today for this task (Solo, Log minutes or an earlier mark), so they never count twice."""
-    return sum(e["minutes"] for e in store["log"] if e["date"] == today and e["kind"] == "study" and e["task"] == head)
+def _recorded(store: dict, head: str, today: str, text: str) -> float:
+    """Minutes already recorded today for this task (Solo, Log minutes, an earlier mark, or a session its link opens), so
+    they never count twice."""
+    return sum(e["minutes"] for e in store["log"] if e["date"] == today and
+               (e["task"] == head if e["kind"] == "study" else bool(e.get("link")) and f"]({e['link']})" in text))
 
 
 @router.post("/api/planner/mark")
@@ -131,7 +133,7 @@ async def mark(body: dict = Body(...)):
         _toggle(body.get("line") or 0, True, text)
         item = head + (f" ({minutes:g} min)" if minutes else "")
         m["line"] = item if _write_done(lambda t: add_done(t, _day_name(today), item)) else None
-    more = (minutes or 0) - _recorded(store, head, m["date"])
+    more = (minutes or 0) - round(_recorded(store, head, m["date"], text), 1)
     if more > 0:
         entry = practice._entry("study", more, head)
         store["log"].append(entry)

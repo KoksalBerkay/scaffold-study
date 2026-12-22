@@ -625,11 +625,15 @@ def _enjoyment(v):
     return v
 
 
-def _entry(kind: str, minutes: float, task: str = "", stage=None, counts=None, enjoyment=None) -> dict:
+def _counts(counts) -> dict:
     counts = counts if isinstance(counts, dict) else {}
+    return {k: counts[k] for k in COUNTS if isinstance(counts.get(k), int) and counts[k] > 0}
+
+
+def _entry(kind: str, minutes: float, task: str = "", stage=None, counts=None, enjoyment=None) -> dict:
     return {"id": uuid.uuid4().hex[:10], "ts": time.time(), "date": dt.date.today().isoformat(), "kind": kind, "task": task,
             "stage": stage, "minutes": max(round(minutes, 1), 0.1), "enjoyment": enjoyment,
-            "counts": {k: counts[k] for k in COUNTS if isinstance(counts.get(k), int) and counts[k] > 0}}
+            "counts": _counts(counts)}
 
 
 @router.post("/api/practice/log")
@@ -640,6 +644,8 @@ async def add_log(body: dict = Body(...)):
         raise HTTPException(400, "Unknown kind or stage.")
     entry = _entry(body["kind"], _minutes(body.get("minutes")), _text(body.get("task"), 300), stage, body.get("counts"),
                    _enjoyment(body.get("enjoyment")))
+    if link := _text(body.get("link"), 300):  # the plan task it belongs to
+        entry["link"] = link
     store = load_store()
     store["log"].append(entry)
     save_store(store)
@@ -663,6 +669,8 @@ async def edit_log(eid: str, body: dict = Body(...)):
         raise HTTPException(404, "That session is no longer here.")
     if "minutes" in body:
         entry["minutes"] = _minutes(body["minutes"])
+    if "counts" in body:  # a session that went on
+        entry["counts"] = _counts(body["counts"])
     if "enjoyment" in body:
         entry["enjoyment"] = _enjoyment(body["enjoyment"])
     save_store(store)

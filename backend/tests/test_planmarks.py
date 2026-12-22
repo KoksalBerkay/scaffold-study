@@ -75,6 +75,17 @@ class Marks(unittest.TestCase):
         self.unmark()
         self.assertEqual(self.minutes(), [])
 
+    def test_a_session_opened_from_the_task_counts_once(self):
+        raw = "- [ ] [Glazes](#/practice/topics/warm) **Warm colours** (~30 min, topic): Read it."
+        planner.plan_file("Quick Plan").write_text(QUICK + raw + "\n")
+        log = lambda **b: asyncio.run(practice.add_log({"kind": "quiz", "task": "Painting: Warm colours", **b}))  # noqa: E731
+        e = log(minutes=10, link="#/practice/topics/warm", counts={"correct": 2})
+        log(minutes=5, link="#/practice/topics/cold")
+        e = asyncio.run(practice.edit_log(e["id"], {"minutes": 14, "counts": {"correct": 3, "wrong": 1, "nonsense": 4}}))
+        self.assertEqual((e["minutes"], e["counts"]), (14, {"correct": 3, "wrong": 1}))
+        self.mark("done", raw, "Glazes Warm colours", 8, minutes=20)
+        self.assertEqual(self.minutes(), [14, 5, 6])
+
     def test_not_today_changes_no_file(self):
         self.mark("skip", minutes=20)
         self.assertEqual((self.files(), self.minutes()), ((QUICK, STUDY), []))

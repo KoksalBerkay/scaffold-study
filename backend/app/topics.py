@@ -61,8 +61,9 @@ def _due(p: dict, today: dt.date) -> list[int]:
 
 
 def _weak(p: dict, numbers) -> list[int]:
-    """Not safe yet, the least known first."""
-    return sorted((n for n in numbers if p["states"][n]["due"] and p["states"][n]["streak"] < SAFE), key=lambda n: (p["states"][n]["streak"], p["states"][n]["due"], n))
+    """The missed ones, or when there are none, those that are not safe yet."""
+    weak = sorted((n for n in numbers if p["states"][n]["due"] and p["states"][n]["streak"] < SAFE), key=lambda n: (p["states"][n]["streak"], p["states"][n]["due"], n))
+    return [n for n in weak if not p["states"][n]["streak"]] or weak
 
 
 def _mark(s: dict) -> str:
@@ -134,8 +135,13 @@ async def session(tid: str):
     new = [n for n in t["questions"] if not p["states"][n]["due"]]
     # all answered before: its weak ones, or all of them when it is opened although nothing is weak
     questions = new or [n for n in _weak(p, t["questions"]) if n not in review] or [n for n in t["questions"] if n not in review]
-    return {**asked, "id": tid, "title": t["title"], "lesson": t.get("lesson") or "", "read": tid in store["topics"],
-            "review": show(review), "questions": show(questions)}
+    out = {**asked, "id": tid, "title": t["title"], "lesson": t.get("lesson") or "", "read": tid in store["topics"],
+           "review": show(review), "questions": show(questions)}
+    if not new and not review:  # nothing to do today: say so before anything is asked again
+        views = [_view(p, x) for x in p["topics"]]
+        after = next((v for v in views if v["id"] == _next(views, due)), None)
+        out["finished"] = {**_view(p, t), "next": after and after["id"] != tid and {"id": after["id"], "title": after["title"]} or None}
+    return out
 
 
 @router.post("/api/topics/{tid}/read")

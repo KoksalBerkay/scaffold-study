@@ -4,6 +4,7 @@ import {
   PanelLeftOpen, Target, Dumbbell,
 } from 'lucide-react'
 import { api, listen, apiRetry, isBusy } from './api'
+import { noteSession } from './topicSession'
 import { useAppearance } from './appearance'
 import { ToastProvider, useToast } from './components/ui'
 import Appearance from './components/Appearance'
@@ -97,8 +98,9 @@ function Shell() {
     })
   }, [toast, loadChats])
 
-  const newChat = async (firstMessage, meta, attachments) => {
-    const c = await api('/api/chats', { method: 'POST', body: meta || {} })
+  const newChat = async (firstMessage, { topicSession, ...meta } = {}, attachments) => {
+    const c = await api('/api/chats', { method: 'POST', body: meta })
+    if (topicSession) noteSession({ chat: c.id }) // the chat shows a way back to the questions
     setPending(firstMessage || attachments?.length ? { text: firstMessage || '', attachments } : null)
     await loadChats()
     go('chat', c.id)

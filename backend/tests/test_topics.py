@@ -73,6 +73,15 @@ class Topics(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(([q["n"] for q in s["questions"]], s["read"]), ([2], True))
         await practice.quiz_answer({"n": 2, "unsure": True})
         self.assertEqual((await topics.overview())["next"], "cold")
+        self.assertNotIn("finished", await topics.session("cold"))
+
+    async def test_a_finished_topic_says_so_and_repeats_only_the_missed(self):
+        self.answered({1: [(0, True, False)], 2: [(0, False, False)]})
+        s = await topics.session("warm")
+        self.assertEqual((s["finished"]["marks"], s["finished"]["next"]), (["once", "missed"], {"id": "cold", "title": "Cold colours"}))
+        self.assertEqual([q["n"] for q in s["questions"]], [2])
+        self.answered({1: [(0, True, False)], 2: [(1, False, False)]})
+        self.assertNotIn("finished", await topics.session("warm"))  # one has come back
 
     def test_when_a_question_returns(self):
         noon = dt.datetime.combine(dt.date.today(), dt.time(12)).timestamp()
