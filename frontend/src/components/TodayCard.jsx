@@ -97,7 +97,7 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
   const closed = (t) => ['done', 'skip'].includes(markOf(t)?.status)
   const skipped = tasks.filter((t) => markOf(t)?.status === 'skip')
   // what was put off makes the day shorter; it does not pull in extra tasks
-  const { now, later } = fitDay(tasks.filter((t) => !skipped.includes(t)), size - skipped.reduce((sum, t) => sum + (t.extra ? 0 : t.mins), 0))
+  const { now, later } = fitDay(tasks.filter((t) => !skipped.includes(t)).map((t) => (t.done ? { ...t, spent: markOf(t).minutes } : t)), size - skipped.reduce((sum, t) => sum + (t.extra ? 0 : t.mins), 0))
   const doneCount = tasks.filter((t) => t.done).length
   const shown = new Map(now.map((t) => [t.line, t])) // with the part of the task that fits today
   const [state, setStateMap] = useState({})

@@ -62,6 +62,9 @@ test('a day follows the order of the plan, and a longer day adds the extra tasks
   assert.deepEqual(day(240), ['Lab', 'Music', 'History'])
   assert.deepEqual(day(300), ['Lab', 'Music', 'History', 'Latin'])
   assert.equal(fitDay(tasks, 180).later.length, 2)
+  const quick = tasks.map((t) => (t.done ? { ...t, spent: 10 } : t)) // 10 real minutes instead of the planned 60
+  assert.deepEqual(fitDay(quick, 100).now.map((t) => [t.head.split(' ')[0], t.slice]), [['Lab', 90]])
+  assert.deepEqual(fitDay(quick, 150).now.map((t) => t.slice), [90, 30]) // 20 minutes left: no extra task
   const today = parseDays(PLAN)[1].tasks
   assert.deepEqual(fitDay(today, 100).now.map((t) => [t.head.split(' · ')[0], t.slice, t.partial]), [['Pottery', 60, false], ['Music', 30, false], ['History', 10, true]])
 })

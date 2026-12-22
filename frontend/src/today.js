@@ -92,14 +92,15 @@ export function checkInMessage(label, rows, note) {
 
 /** Today's tasks for a day of `size` minutes, in the plan's order: first the planned ones, then the extra ones a longer
  *  day has room for. The last one can be cut to a first part (`slice` minutes); a task without an estimate gets no
- *  invented one (`slice` is what is left of the day). */
+ *  invented one (`slice` is what is left of the day). A finished task counts with its real minutes (`spent`) when they
+ *  are known, and an extra task is not started for less than half an hour. */
 export function fitDay(tasks, size) {
-  let left = size - tasks.filter((t) => t.done).reduce((sum, t) => sum + t.mins, 0)
+  let left = size - tasks.filter((t) => t.done).reduce((sum, t) => sum + (t.spent || t.mins), 0)
   const now = []
   const later = []
   const open = tasks.filter((t) => !t.done)
   for (const t of [...open.filter((x) => !x.extra), ...open.filter((x) => x.extra)]) {
-    if (left < 5) { later.push(t); continue }
+    if (left < (t.extra ? 30 : 5)) { later.push(t); continue }
     const slice = t.mins ? Math.min(t.mins, left) : left
     now.push({ ...t, slice, partial: !t.mins || t.mins > slice })
     left -= slice
