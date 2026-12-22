@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FileText, Folder, FolderOpen, ChevronRight, BookOpen, PencilLine, Search, Check, Loader2, FilePlus } from 'lucide-react'
-import { api, apiRetry, setBusy, materialUrl } from '../api'
+import { api, listen, apiRetry, setBusy, materialUrl } from '../api'
 import Markdown, { Properties, splitFrontmatter } from '../components/Markdown'
 import LiveEditor from '../components/LiveEditor'
 import { useToast } from '../components/ui'
@@ -91,9 +91,7 @@ export default function NotesView({ initial }) {
 
   // Live-reload when a background agent rewrites the open note (only if there are no unsaved edits)
   useEffect(() => {
-    const es = new EventSource('/api/events')
-    es.onmessage = (m) => {
-      const ev = JSON.parse(m.data)
+    return listen((ev) => {
       if (ev.type !== 'notes') return
       loadTree()
       const path = latest.current.sel
@@ -101,8 +99,7 @@ export default function NotesView({ initial }) {
         api(`/api/notes/file?path=${encodeURIComponent(path)}`)
           .then((r) => { if (latest.current.sel === path && latest.current.text == null) setContent(r.content) }).catch(() => {})
       }
-    }
-    return () => es.close()
+    })
   }, [])
   useEffect(() => () => flush(), []) // eslint-disable-line
 

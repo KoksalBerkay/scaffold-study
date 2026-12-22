@@ -6,7 +6,9 @@ Everything else is in workspace/practice.json:
   starters  {id: {"attempts", "draft", "skip_until", "status"}}
   custom    [{"id", "skill", "kind", "prompt", "answer", "created", + the same}], optionally with "course", "source", "minutes",
             "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment"
-  quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs
+  quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs.
+            "unsure": true marks a guess, or "Not sure" when the choice is empty
+  topics    {topic id: when its lesson was read}, see topics.py
   log      [{"id", "ts", "date", "kind", "task", "stage", "minutes", "counts", "enjoyment"}], optionally "mistake", "score"
   exam      the running or just finished exam, or null
   marks     [Done, Did part and Not today on plan tasks], see planmarks.py
@@ -54,7 +56,7 @@ def load_store() -> dict:
     raw = read_json(p) if p.exists() else {}
     if not isinstance(raw, dict):  # never replace a history we could not read with an empty one
         raise HTTPException(503, "The practice history (practice.json) cannot be read.")
-    return {"starters": {}, "custom": [], "quiz": {}, "log": [], "exam": None, "marks": [], **raw}
+    return {"starters": {}, "custom": [], "quiz": {}, "log": [], "exam": None, "marks": [], "topics": {}, **raw}
 
 
 def save_store(store: dict):
@@ -203,9 +205,9 @@ def _exam_bank(e: dict) -> dict:
 
 
 def _quiz_stats(store: dict) -> tuple[int, list[int]]:
-    """(questions answered, numbers whose last answer was wrong)."""
+    """(questions answered, numbers whose last answer was wrong or a guess)."""
     last = {int(n): a[-1] for n, a in store["quiz"].items() if a}
-    return len(last), sorted(n for n, a in last.items() if not a["ok"])
+    return len(last), sorted(n for n, a in last.items() if not a["ok"] or a.get("unsure"))
 
 
 # ---------------- timed exam ----------------
@@ -249,7 +251,8 @@ def _exam(store: dict) -> dict | None:
         return None
     if not e["finished"] and not _running(e):
         _finish(store)  # the window was closed when the time ran out
-    questions = _exam_bank(e).get("questions", {})
+    bank = _exam_bank(e)
+    questions, why = bank.get("questions", {}), quiz.pack(bank).get("why") if bank else {}
     items = []
     for key in e["keys"]:
         item = {"key": key, "text": e["answers"].get(key, ""), "mark": e["marks"].get(key)}
@@ -265,7 +268,7 @@ def _exam(store: dict) -> dict | None:
                 continue  # its chat was deleted meanwhile
             item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"))
         if e["finished"]:
-            item.update({"answer": q["answer"]} if "question" in item else _shown_answer(q))
+            item.update(_solution(why, q) if "question" in item else _shown_answer(q))
         items.append(item)
     return {**{k: e[k] for k in ("id", "source", "minutes", "started", "ends", "finished")}, "items": items,
             "penalty": e.get("penalty") or 0, "score": _exam_score(e) if e["finished"] else None}
@@ -287,7 +290,7 @@ async def overview():
     chats = list(_chats())
     today = dt.date.today().isoformat()
     return {"items": collect(store, chats), "exam": _exam(store), "resume": resume_points(chats)[:30],
-            "log": store["log"][-20:][::-1], "minutes_today": sum(e["minutes"] for e in store["log"] if e["date"] == today)}
+            "topics": any((WORKSPACE / "topics").glob("*.json")), "log": store["log"][-20:][::-1], "minutes_today": sum(e["minutes"] for e in store["log"] if e["date"] == today)}
 
 
 @router.post("/api/practice/reveal")
@@ -514,10 +517,17 @@ async def close_exam():
 # ---------------- endpoints: multiple-choice quiz ----------------
 
 def _score(store: dict, q: dict, choice: str) -> bool:
+    """`choice` is empty when the student was not sure."""
     ok = choice == q["answer"]
     n = str(q["n"])
-    store["quiz"][n] = [*store["quiz"].get(n, []), {"ts": time.time(), "choice": choice, "ok": ok}][-20:]
+    store["quiz"][n] = [*store["quiz"].get(n, []), {"ts": time.time(), "choice": choice, "ok": ok, **({} if choice else {"unsure": True})}][-20:]
     return ok
+
+
+def _solution(why, q: dict) -> dict:
+    """The answer of a quiz question, with the topic pack's explanation and what the PDF's key said if it was corrected."""
+    text = why.get(str(q["n"])) if isinstance(why, dict) else None
+    return {"answer": q["answer"], **({"why": text} if text else {}), **({"pdf_key": q["key"]} if q.get("key") else {})}
 
 
 def _quiz_notes(bank):
@@ -566,21 +576,39 @@ async def quiz_select(body: dict = Body(...)):
 
 @router.post("/api/quiz/answer")
 async def quiz_answer(body: dict = Body(...)):
-    """`file`: the bank the window shows, so an answer is never scored against another one."""
+    """`file`: the bank the window shows, so an answer is never scored against another one. `unsure`: no choice, show the answer."""
     bank = await asyncio.to_thread(quiz.bank, body.get("file"))
     q = (bank or {}).get("questions", {}).get(body.get("n"))
-    if not q or body.get("choice") not in list(quiz.LETTERS[:len(q["options"])]):
+    unsure = body.get("unsure") is True
+    choice = "" if unsure else body.get("choice")
+    if not q or (not unsure and choice not in list(quiz.LETTERS[:len(q["options"])])):
         raise HTTPException(400, "Unknown question or choice.")
     _refuse_locked(f"quiz:{q['n']}")
     store = load_store()
     _use_bank(store, bank)
-    ok = _score(store, q, body["choice"])
+    ok = _score(store, q, choice)
     save_store(store)
-    reply = {"correct": ok, "answer": q["answer"]}
+    reply = {"correct": ok, **_solution(quiz.pack(bank).get("why"), q)}
     note = _quiz_notes(bank).get(str(q["n"]))
     if isinstance(note, str) and note.strip():
         reply["note"] = note[:800]
     return reply
+
+
+@router.post("/api/quiz/guess")
+async def quiz_guess(body: dict = Body(...)):
+    """The last answer to this question was right, but only a guess: it is not known yet."""
+    bank = await asyncio.to_thread(quiz.bank, body.get("file"))
+    if not bank:
+        raise HTTPException(404, "That question bank is no longer here.")
+    store = load_store()
+    _use_bank(store, bank)
+    past = store["quiz"].get(str(body.get("n")))
+    if not past:
+        raise HTTPException(409, "There is no answer to change.")
+    past[-1]["unsure"] = True
+    save_store(store)
+    return {"ok": True}
 
 
 # ---------------- endpoints: time and enjoyment ----------------
@@ -738,6 +766,9 @@ def planner_summary(days: int = 14) -> str:
     tried += [f"- Multiple-choice quiz: {answered} questions answered, {len(missed)} currently wrong"] if answered else []
     if tried:
         parts.append("Practice questions tried, by current state:\n" + "\n".join(tried))
+    from . import topics  # it uses this module
+    if known := topics.summary(store):
+        parts.append(known)
     stops = [f"- {_one_line(r['course'] or r['title'], 80)}: {_one_line(r['resume'])}" for r in resume_points(chats)[:6]]
     if stops:
         parts.append("Where the student stopped:\n" + "\n".join(stops))

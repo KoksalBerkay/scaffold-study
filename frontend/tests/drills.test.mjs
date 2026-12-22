@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GENERATORS, SETS, detect, forkOutput, possibleOutputs, powerSeries, round, run8086, runLengthEncode, singular } from '../src/drills/quick.js'
+import { GENERATORS, SETS, congestionWindow, detect, efficiency, forkOutput, fragments, minimumFrame, possibleOutputs, powerSeries, round, route, run8086, runLengthEncode, sequenceBits, singular, subnet, transferTime } from '../src/drills/quick.js'
 
 function seeded(seed) { return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296 } }
 
@@ -106,4 +106,31 @@ test('the algebra builder removes a step and draws the tree', async () => {
   assert.equal(t.sign, '−')
   assert.deepEqual(t.children.map((c) => c.label), ['RIDER', 'y'])
   assert.equal(t.children[1].children[0].children[0].label, 'RIDE')
+})
+
+test('networks: known results', () => {
+  assert.ok(Math.abs(transferTime({ bits: 80000, packets: 1, links: 3, mbps: 0.08, km: 0 }) - 3000) < 1e-6)
+  assert.ok(Math.abs(transferTime({ bits: 80000, packets: 10, links: 3, mbps: 0.08, km: 0 }) - 1200) < 1e-6)
+  assert.equal(efficiency(1, 2), 0.2)
+  assert.equal(efficiency(5, 2), 1)
+  assert.deepEqual([[7, 1], [8, 1], [4, 4], [5, 4]].map(([t, r]) => sequenceBits(t, r)), [3, 4, 3, 4])
+  assert.deepEqual(subnet(0xc0a80a45, 26), { mask: '255.255.255.192', network: '192.168.10.64', broadcast: '192.168.10.127', hosts: 62 })
+  assert.deepEqual(fragments(4000, 1500), [{ length: 1500, offset: 0, more: true }, { length: 1500, offset: 185, more: true }, { length: 1040, offset: 370, more: false }])
+  assert.equal(minimumFrame(1000, 10), 12.5)
+  assert.deepEqual(congestionWindow(9, 8, { 6: 'timeout' }), [1, 2, 4, 8, 9, 10, 1, 2, 4])
+  assert.deepEqual(congestionWindow(8, 8, { 6: 'acks' }), [1, 2, 4, 8, 9, 10, 5, 6])
+  const table = [[0xc8171000, 20, 'a'], [0xc8171200, 23, 'b'], [0, 0, 'c']]
+  assert.deepEqual([0xc81712aa, 0xc81716a1, 0x08080808].map((x) => route(table, x)), ['b', 'a', 'c'])
+})
+
+test('networks: packets simulated one by one arrive at the computed time', () => {
+  for (const packets of [1, 3, 10]) for (const links of [1, 2, 4]) {
+    const p = { bits: 60000, packets, links, mbps: 2, km: 200 }, tx = p.bits / packets / 2000, free = Array(links).fill(0)
+    let arrived = 0
+    for (let k = 0; k < packets; k++) {
+      arrived = 0
+      for (let l = 0; l < links; l++) { free[l] = Math.max(free[l], arrived) + tx; arrived = free[l] + 1 }
+    }
+    assert.ok(Math.abs(arrived - transferTime(p)) < 1e-9, JSON.stringify(p))
+  }
 })

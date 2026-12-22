@@ -1,70 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Eye, FileWarning, GraduationCap, LifeBuoy, Loader2, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, X, Zap } from 'lucide-react'
+import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, X, Zap } from 'lucide-react'
 import { api, apiRetry, setBusy } from '../api'
 import Markdown from '../components/Markdown'
 import AnswerBox, { Stopwatch } from '../components/AnswerBox'
-import { Enjoyment } from '../components/StudyLog'
+import { Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
+import { Report, post, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LETTERS, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, tutorQuestion } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
+import Topics from './TopicsView'
 
 const TABS = [
   { id: 'due', label: 'Due now', icon: Target },
   { id: 'mistakes', label: 'Exam mistakes', icon: FileWarning },
+  { id: 'topics', label: 'Topics', icon: BookOpen },
   { id: 'quiz', label: 'Quiz', icon: Zap },
   { id: 'exam', label: 'Timed exam', icon: Timer },
   { id: 'add', label: 'Add a question', icon: Plus },
 ]
-const post = (path, body = {}) => api(path, { method: 'POST', body })
-
-/** Runs one request at a time and shows its error. Returns undefined when it failed. */
-export function useRun() {
-  const toast = useToast()
-  const [busy, setRunning] = useState(false)
-  const run = async (fn) => {
-    setRunning(true)
-    try { return await fn() } catch (e) { toast({ kind: 'error', text: e.message }) } finally { setRunning(false) }
-  }
-  return [busy, run]
-}
-
-/** Measures a session and logs it once: when it ends, or when the page is left in the middle. */
-export function useSession(kind, task) {
-  const s = useRef({ started: Date.now(), counts: {}, entry: null })
-  const save = async () => {
-    const { started, counts, entry } = s.current
-    if (entry || !Object.keys(counts).length) return entry
-    s.current.entry = post('/api/practice/log', { kind, task, counts, minutes: Math.min(720, Math.max(0.1, (Date.now() - started) / 60000)) })
-    try { return await s.current.entry } catch (e) { s.current.entry = null; throw e }
-  }
-  useEffect(() => {
-    setBusy(true) // no automatic reload in the middle of a session
-    return () => { setBusy(false); save().catch(() => {}) }
-  }, []) // eslint-disable-line
-  return { save, count: (r) => { s.current.counts[r] = (s.current.counts[r] || 0) + 1 } }
-}
-
-export function Report({ entry, missed = [], children, onClose }) {
-  const [, run] = useRun()
-  const [e, setE] = useState(entry)
-  const [minutes, setMinutes] = useState(entry.minutes)
-  const patch = (body) => run(async () => setE(await api(`/api/practice/log/${e.id}`, { method: 'PATCH', body })))
-  return (
-    <div className="card stack practice-card">
-      <h2><Check size={19} className="ok" /> Session report</h2>
-      <div className="chips">
-        {e.score && <span className="tag count-guided"><b>{e.score.points}</b> of {e.score.of} points</span>}
-        {Object.entries(e.counts).map(([k, n]) => <span key={k} className={`tag count-${k}`}><b>{n}</b> {COUNT_LABEL[k]}</span>)}
-      </div>
-      {missed.length > 0 && <div className="small"><b>To retry:</b> {missed.map((m, i) => <span key={i}>{i > 0 && ', '}<Markdown source={m} className="inline-md" /></span>)}</div>}
-      <label className="row small"><span>Measured time, correct it if you took a break:</span>
-        <input type="number" className="short" min="0.1" max="720" step="any" value={minutes} onChange={(ev) => setMinutes(ev.target.value)}
-          onBlur={() => Number(minutes) > 0 && Number(minutes) !== e.minutes && patch({ minutes: Number(minutes) })} /> min</label>
-      <div className="row small"><span>Enjoyed it? (optional)</span><Enjoyment value={e.enjoyment} onChange={(enjoyment) => patch({ enjoyment })} /></div>
-      <div className="row">{children}<button className="btn primary" onClick={onClose}>Done</button></div>
-    </div>
-  )
-}
 
 const Head = ({ item }) => (
   <div className="ws-practice-head">
@@ -247,64 +200,19 @@ function Due({ data, reload, onAsk }) {
 }
 
 /* ================= Multiple-choice quiz ================= */
-function Options({ q, choice, answer, onPick, disabled }) {
-  return (
-    <div className="quiz-options">
-      {q.options.map((text, i) => {
-        const l = LETTERS[i]
-        const tone = answer ? (l === answer ? 'right' : l === choice ? 'wrong' : '') : l === choice ? 'chosen' : ''
-        return <button key={l} className={`quiz-option ${tone}`} aria-pressed={choice === l} disabled={disabled} onClick={() => onPick(l)}><b>{l}</b><span>{text}</span></button>
-      })}
-    </div>
-  )
-}
-
 function QuizSession({ questions, file, onEnd, onAsk }) {
   const [busy, run] = useRun()
   const session = useSession('quiz', `Quiz round, from question ${questions[0].n}`)
   const [i, setI] = useState(0)
-  const [choice, setChoice] = useState(null)
-  const [result, setResult] = useState(null)
   const missed = useRef([])
   const q = questions[i]
-  const pick = (l) => {
-    if (choice) return
-    setChoice(l)
-    run(async () => {
-      const r = await post('/api/quiz/answer', { n: q.n, choice: l, file })
-      session.count(r.correct ? 'correct' : 'wrong')
-      if (!r.correct) missed.current.push(`Q${q.n}`)
-      setResult(r)
-      return true
-    }).then((ok) => { if (!ok) setChoice(null) })
-  }
   const end = () => run(async () => onEnd(await session.save(), missed.current))
-  const next = () => { if (i + 1 < questions.length) { setI(i + 1); setChoice(null); setResult(null) } else end() }
-  const pickRef = useRef(pick)
-  pickRef.current = pick
-  useEffect(() => {
-    const k = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
-      const letter = letterForKey(e.key, q.options.length)
-      if (letter) pickRef.current(letter)
-    }
-    window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
-  }, [q])
   return (
     <div className="card stack practice-card">
-      <div className="row between small muted"><span>{i + 1} of {questions.length} · Q{q.n}{q.id && ` · id ${q.id}`} · PDF page {q.page}</span><button className="link" disabled={busy} onClick={end}>End round</button></div>
-      <p className="quiz-text">{q.text}</p>
-      <Options q={q} choice={choice} answer={result?.answer} onPick={pick} disabled={!!choice} />
-      {result?.note && <p className="small"><b>Study note · </b>{result.note}</p>}
-      {result ? (
-        <div className="row">
-          <b className={result.correct ? 'ok' : 'bad-text'}>{result.correct ? 'Matches the key' : `Answer key · ${result.answer}`}</b>
-          <span className="grow" />
-          <button className="btn ghost" onClick={() => onAsk(tutorQuestion(q, choice, result.answer), { title: `Quiz Q${q.n}` })}><GraduationCap size={15} /> Ask the tutor why</button>
-          <button key={q.n} className="btn primary" autoFocus disabled={busy} onClick={next}>{i + 1 < questions.length ? 'Next' : 'Finish'} <ArrowRight size={15} /></button>
-        </div>
-      ) : <div className="muted tiny">Press A–{LETTERS[q.options.length - 1]} to answer, then Enter for the next one.</div>}
+      <div className="row between small muted"><span>{i + 1} of {questions.length} · {questionLabel(q)}</span><button className="link" disabled={busy} onClick={end}>End round</button></div>
+      <QuizQuestion key={q.n} q={q} file={file} onAsk={onAsk} busy={busy} nextLabel={i + 1 < questions.length ? 'Next' : 'Finish'}
+        onAnswer={(r) => { session.count(r); if (r !== 'correct') missed.current.push(`Q${q.n}`) }}
+        onNext={() => (i + 1 < questions.length ? setI(i + 1) : end())} />
     </div>
   )
 }
@@ -431,6 +339,7 @@ function ExamReview({ exam, onExam, onClosed }) {
           {x.question ? <>
             <p className="quiz-text">{x.question.text}</p>
             <Options q={x.question} choice={x.text} answer={x.answer} onPick={() => {}} disabled />
+            {(x.why || x.pdf_key) && <details open={x.mark !== 'independent'}><summary className="muted small">Why</summary><Solution r={x} /></details>}
           </> : <>
             <Markdown source={x.prompt} />
             <Images urls={x.images} label="Question" />
@@ -446,12 +355,13 @@ function ExamReview({ exam, onExam, onClosed }) {
   )
 }
 
-function Exam({ data, reload }) {
+/** `source`: what a plan task wants to be examined on. */
+function Exam({ data, reload, source: planned }) {
   const [busy, run] = useRun()
   const [exam, setExam] = useState(data.exam)
   const [report, setReport] = useState(null)
   const [minutes, setMinutes] = useState(20)
-  const [source, setSource] = useState('practice')
+  const [source, setSource] = useState(planned === 'quiz' ? 'quiz' : 'practice')
   const [quiz, setQuiz] = useState({ questions: 33, minutes: 60, penalty: 1 / 3 })
   const setNumber = (k) => (e) => setQuiz((q) => ({ ...q, [k]: Number(e.target.value) }))
   if (report) return <Report entry={report} onClose={() => { setReport(null); reload() }} />
@@ -514,14 +424,15 @@ export default function PracticeView({ tab: arg, onAsk }) {
     <div className="plan practice">
       <header className="page-head"><div><div className="eyebrow">Practice</div><h1>Short practice, from your own work</h1></div></header>
       <div className="tabs">
-        {TABS.map((t) => <button key={t.id} className={current === t.id ? 'on' : ''} onClick={() => go(t.id)}><t.icon size={15} /> {t.label}</button>)}
+        {TABS.filter((t) => t.id !== 'topics' || data?.topics || current === 'topics').map((t) => <button key={t.id} className={current === t.id ? 'on' : ''} onClick={() => go(t.id)}><t.icon size={15} /> {t.label}</button>)}
       </div>
       {error && <div className="callout">{error} <button className="link" onClick={load}>Try again</button></div>}
       {!data ? !error && <p className="muted">Loading…</p> : <>
         {current === 'due' && <Due data={data} reload={load} onAsk={onAsk} />}
         {current === 'mistakes' && <Mistakes key={rest} only={rest} data={data} reload={load} />}
+        {current === 'topics' && <Topics key={rest} topic={rest} onAsk={onAsk} />}
         {current === 'quiz' && <Quiz onAsk={onAsk} from={questionNumber(rest)} />}
-        {current === 'exam' && <Exam data={data} reload={load} />}
+        {current === 'exam' && <Exam key={rest} source={rest} data={data} reload={load} />}
         {current === 'add' && <AddQuestion onAdded={(mistake) => go(mistake ? 'mistakes' : 'due')} />}
       </>}
     </div>

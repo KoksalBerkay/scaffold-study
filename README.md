@@ -28,9 +28,10 @@
 | 🧑‍🏫 **Tutor** | Groups routine work, pauses at decisions and gives direct solutions on request. The exercise workspace keeps your current solution and next step visible. Pin a field to keep it through automatic updates. |
 | 🔍 **Reviewer** | Checks substantive replies for mistakes before you see them. It only sends back what is wrong, never a reply for helping too much. Disable the fast path in Settings to review short routine continuations too. |
 | **Solo and practice** | Work alone with a timer and an answer box. Help stays closed until you hand in or press “I'm stuck”; then the tutor marks every part and names the type of mistake. Revisit skills from your chats, retry questions you lost points on in graded exams, and run timed exams with a penalty for wrong answers. A later independent success marks a skill retained. Multiple-choice rounds use a compatible local PDF with a numbered answer key. |
+| **Topics** | An optional topic pack turns the quiz into short sessions: repeat what is due, read a one-page lesson, answer that topic's questions, and see why each answer is right. *Not sure* and *I guessed* are recorded honestly. Missed and guessed questions come back after 1, 3 and 7 days, and a topic counts as ready only when its questions were right on two different days. |
 | **Flexible days** | Today follows the order of your plan. Choose the planned hours or one or two more, which adds the tasks marked `extra`. Partial work counts, and what you miss goes back in its queue: there is no backlog. |
 | **Labs and projects** | A task whose file is in a code project gets its own new Codex chat inside that project, and no automatic notes unless you want them. |
-| **Drills** | Short exercises that check themselves at once, without a model: write SQL and build relational algebra against small tables and 60 hidden sets, or answer newly generated questions on computer architecture, Analysis II, processes and semaphores. |
+| **Drills** | Short exercises that check themselves at once, without a model: write SQL and build relational algebra against small tables and 60 hidden sets, or answer newly generated questions on computer architecture, computer networks, Analysis II, processes and semaphores. |
 | 🧠 **Personal memory** | Criticise the teaching ("you skipped why this works") and it becomes a lasting rule for **you**: general rules, plus a separate memory for each course. |
 | 📝 **Notes agent per course** | After every reviewed answer, the course's own Notes agent updates your notes (section by section, so nothing you wrote is lost) and a Notes reviewer checks the change. A card under the answer shows what changed; reply to it ("put the derivation first") and the note is fixed and the preference remembered. |
 | 🔗 **Your Codex chats** | Continue the chats you already have in the Codex app or CLI, not copies. Scaffold sends your messages into the same thread, the Reviewer checks Codex's answers, and the Notes agent takes the notes. |
@@ -49,7 +50,7 @@
 
 Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help, or handing in an answer for marking, sends the question, the saved answer and your answer to the configured tutor. The planner receives summaries of logged study sessions.
 
-The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering.
+The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering. A topic pack goes in `workspace/topics/<fingerprint>.json`: lessons, the questions of each topic, explanations, corrections of a wrong answer key and extra questions. `backend/app/topics.py` describes the format.
 
 ## 🚀 How to run
 
@@ -115,6 +116,7 @@ backend/   FastAPI · PyMuPDF (PDF text + page images)
   app/codexlink.py  read Codex threads from ~/.codex and continue them with `codex exec resume`
   app/agents.py     run Codex, Claude Code or Antigravity on a chat turn, and read what is left of each plan
   app/handoff.py    what a model still has to be told when a chat changes hands
+  app/topics.py     topic sessions: lesson, questions, and what is due again
   app/drills.py     SQL and relational algebra exercises that check themselves
   app/prompts/      default prompts (overridable in Settings)
 workspace/          your data, local only: settings, memory, notes, chats, prompt overrides

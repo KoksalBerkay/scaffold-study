@@ -12,6 +12,19 @@ export async function api(path, { method = 'GET', body } = {}) {
   return res.json()
 }
 
+/** Listen to background events. The connection is closed when the page goes away: a browser keeps only a few
+ *  connections per server, and leftover ones after some reloads would block every other request. */
+export function listen(onEvent) {
+  let es = null
+  const open = () => { es = new EventSource('/api/events'); es.onmessage = (m) => onEvent(JSON.parse(m.data)) }
+  const close = () => { es?.close(); es = null }
+  const back = (e) => { if (e.persisted && !es) open() }
+  open()
+  window.addEventListener('pagehide', close)
+  window.addEventListener('pageshow', back)
+  return () => { window.removeEventListener('pagehide', close); window.removeEventListener('pageshow', back); close() }
+}
+
 /** POST and read a server-sent-event stream. onEvent gets each parsed event. */
 export async function stream(path, body, onEvent, { signal } = {}) {
   const res = await fetch(path, {
@@ -118,7 +131,8 @@ export async function follow(url, onEvent, { signal } = {}) {
 }
 
 export function materialUrl(href) {
-  return `/api/materials/raw?path=${encodeURIComponent(href)}`
+  const [file, page] = href.split(/#(?=page=\d+$)/) // "….pdf#page=12" opens the PDF at that page
+  return `/api/materials/raw?path=${encodeURIComponent(file)}${page ? `#${page}` : ''}`
 }
 
 /* Work-in-progress tracking so auto-update never reloads in the middle of something */
@@ -132,7 +146,7 @@ export async function apiRetry(path, { tries = 8, onRetry } = {}) {
   for (let i = 0; i < tries; i++) {
     try { return await api(path) } catch (e) {
       last = e
-      if (/^(4\d\d|Not Found|Bad Request|Forbidden)/.test(e.message)) throw e
+      if (e.status >= 400 && e.status < 500) throw e // the server answered: asking again changes nothing
       onRetry?.(i + 1)
       await sleep(Math.min(4000, 500 * (i + 1)))
     }

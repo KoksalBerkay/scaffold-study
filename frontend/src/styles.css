@@ -1125,6 +1125,28 @@ a.btn { text-decoration: none; }
 .quiz-option.chosen { border-color: var(--accent); background: var(--accent-soft); }
 .quiz-option.right { border-color: var(--ok); background: var(--ok-soft); }
 .quiz-option.wrong { border-color: var(--bad); background: var(--bad-soft); }
+.quiz-why p { margin: 0 0 8px; }
+.quiz-fixed { margin: 0; padding: 7px 11px; border-radius: var(--radius-sm); background: var(--warn-soft); }
+@media (hover: none) { .keys-hint { display: none; } }
+.topic-session { scroll-margin-top: 12px; }
+.topic-row { color: inherit; text-decoration: none; gap: 12px; }
+.topic-row:hover { background: var(--panel-2); }
+.topic-n { width: 24px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.topic-dots { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; max-width: 176px; }
+.retry-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+@media (max-width: 640px) { .tabs button { padding-left: 9px; padding-right: 9px; } .topic-dots { max-width: 66px; } .topic-session { scroll-margin-top: 64px; } }
+.topic-dots i, .topic-key i { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); display: inline-block; }
+.topic-dots i.d-missed, .topic-key i.d-missed { background: var(--bad); }
+.topic-dots i.d-once, .topic-key i.d-once { background: var(--warn); }
+.topic-dots i.d-safe, .topic-key i.d-safe { background: var(--ok); }
+.topic-key i:not(:first-child) { margin-left: 8px; }
+.topic-steps { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.topic-steps span { padding: 2px 0; color: var(--muted); }
+.topic-steps span.on { color: var(--text); font-weight: 650; box-shadow: 0 2px 0 var(--accent); }
+.topic-steps span.past { color: var(--ok); }
+.topic-peek { border-top: 1px dashed var(--border-strong); }
+.topic-lesson { max-width: 72ch; }
+.topic-lesson h3 { margin: 20px 0 6px; font-size: 16px; }
 .enjoy { display: inline-flex; }
 .enjoy button { background: none; border: none; padding: 3px; color: var(--muted); display: inline-flex; }
 .enjoy button.on { color: var(--warn); }

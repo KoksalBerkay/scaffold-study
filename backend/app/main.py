@@ -317,7 +317,7 @@ def note_write(body: dict = Body(...)):
 
 
 # ---------------- chats (added in chat.py) ----------------
-from . import codexchat, codexpool, drills, notesagent, planmarks, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
+from . import codexchat, codexpool, drills, notesagent, planmarks, practice, topics, workspace  # noqa: E402,F401  (they register their routes on the chat router)
 from .chat import broadcast, router as chat_router  # noqa: E402
 app.include_router(chat_router)
 

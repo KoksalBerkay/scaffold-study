@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Database, GitBranch, Loader2, MessageSquare, Play, Plus, Sigma, Trash2, Workflow, X, Cpu } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Database, GitBranch, Loader2, MessageSquare, Play, Plus, Sigma, Network, Trash2, Workflow, X, Cpu } from 'lucide-react'
 import { api, apiRetry } from '../api'
 import Markdown from '../components/Markdown'
 import { OP, OPS, newStep, removeStep, tree } from '../drills/algebra'
 import { round } from '../drills/quick'
 import { LETTERS, letterForKey } from '../practice'
-import { Report, useRun, useSession } from './PracticeView'
+import { Report, useRun, useSession } from '../components/session'
 
 const DRILLS = [
   { id: 'sql', icon: Database, course: 'Databases', title: 'Write SQL', about: 'Write the query. It runs on small tables you see and on 60 hidden sets, and shows which rows are wrong. It also notices a column missing from GROUP BY.' },
   { id: 'algebra', icon: Workflow, course: 'Databases', title: 'Relational algebra', about: 'Build the expression step by step and see the rows after every step, and the tree you would draw in the exam.' },
   { id: 'architecture', icon: Cpu, course: 'Computer Architecture', title: 'Short exam questions', about: '8 new questions each time: run-length encoding, pipeline cycles, cache TAG bits, 8086 registers, sequence detectors, Hamming distance.' },
   { id: 'analysis', icon: Sigma, course: 'Analysis II', title: 'Quiz-part questions', about: '8 new questions each time: convergence sets with their ends, Fourier at a jump, poles and residues, flux, potentials, series.' },
+  { id: 'networks', icon: Network, course: 'Computer Networks', title: 'Networks calculations', about: '8 new questions each time: delays with store and forward, window size and efficiency, sequence numbers, subnets, longest prefix, fragments, minimum frame, TCP window.' },
   { id: 'processes', icon: GitBranch, course: 'Operating Systems', title: 'fork, exec and semaphores', about: '8 new programs each time: how often is it printed, and which output is possible?' },
 ]
 const QUESTIONS = 8

@@ -65,12 +65,34 @@ export function tutorQuestion(q, choice, answer) {
   const line = (l) => `${l}) ${q.options[LETTERS.indexOf(l)]}`
   return [
     `Quiz question ${q.n}${q.id ? ` (quiz id ${q.id})` : ''}:`, q.text, q.options.map((_, i) => line(LETTERS[i])).join('\n'),
-    choice === answer ? `I chose ${line(choice)}, which the answer key marks as correct. Explain why it is right and why each other option is wrong.`
-      : `I chose ${line(choice)}\nThe answer key says ${line(answer)}\n\nExplain why my choice is wrong, what would make it tempting, and why the key's answer is right. If you think the key is wrong, say so.`,
+    !choice ? `I was not sure. The answer is ${line(answer)}. Explain it from the start, and why each other option is wrong.`
+    : choice === answer ? `I chose ${line(choice)}, which is marked as correct. Explain why it is right and why each other option is wrong.`
+      : `I chose ${line(choice)}\nThe answer is ${line(answer)}\n\nExplain why my choice is wrong, what would make it tempting, and why the right one is right. If you think this answer is wrong, say so.`,
   ].join('\n\n')
 }
 
 export function clock(seconds) {
   const s = Math.max(0, Math.ceil(seconds))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** The steps of a topic session. A lesson that was read before is not a step again. `again`: the questions missed so far; they come once more at the end. */
+export function sessionSteps(s, again = []) {
+  return [
+    { id: 'review', questions: s.review },
+    { id: 'lesson' },
+    { id: 'questions', questions: s.questions },
+    { id: 'again', questions: again },
+  ].filter((x) => (x.id === 'lesson' ? !!s.lesson && !s.read : x.questions.length))
+}
+
+/** One line on where a topic stands. `today`: YYYY-MM-DD, for tests. */
+export function topicStatus(t, today = new Date().toLocaleDateString('sv')) {
+  const n = t.marks.length
+  if (t.ready) return 'Ready'
+  if (t.new === n) return `${n} questions${t.helped ? `, ${t.helped} seen before with help` : ''}`
+  if (t.new) return `${n - t.new} of ${n} answered`
+  const safe = `${t.marks.filter((m) => m === 'safe').length} of ${n} safe`
+  if (!t.back || t.back <= today) return `${safe}, repeat today`
+  return `${safe}, back on ${new Date(`${t.back}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`
 }

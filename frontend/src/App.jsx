@@ -3,7 +3,7 @@ import {
   CalendarCheck, MessageSquarePlus, NotebookText, Settings, GraduationCap, Menu, X, MessageSquare, PanelLeftClose,
   PanelLeftOpen, Target, Dumbbell,
 } from 'lucide-react'
-import { api, apiRetry, isBusy } from './api'
+import { api, listen, apiRetry, isBusy } from './api'
 import { useAppearance } from './appearance'
 import { ToastProvider, useToast } from './components/ui'
 import Appearance from './components/Appearance'
@@ -84,23 +84,17 @@ function Shell() {
 
   // Background events (notes written, memory updated)
   useEffect(() => {
-    let es
-    try {
-      es = new EventSource('/api/events')
-      es.onmessage = (m) => {
-        const ev = JSON.parse(m.data)
-        if (ev.type === 'memory') toast({ kind: 'success', title: 'Memory updated', text: ev.summary, timeout: 7000, action: { label: 'View', onClick: () => go('settings', 'memory') } })
-        if (ev.type === 'notes') toast({ kind: 'success', title: 'Notes updated', text: ev.paths.join(', '), timeout: 7000, action: { label: 'Open', onClick: () => go('notes', ev.paths[0]) } })
-        if (ev.type === 'chats') loadChats()
-        if (ev.type === 'turn') window.dispatchEvent(new CustomEvent('scaffold:turn', { detail: ev.chat }))
-        if (ev.type === 'notes_card') window.dispatchEvent(new CustomEvent('scaffold:notescard', { detail: ev }))
-        if (ev.type === 'workspace') window.dispatchEvent(new CustomEvent('scaffold:workspace', { detail: ev.chat }))
-        if (ev.type === 'codex_pool') window.dispatchEvent(new CustomEvent('scaffold:codexpool', { detail: ev.status }))
-        if (ev.type === 'plan') { window.dispatchEvent(new Event('scaffold:plan')); toast({ kind: 'success', title: 'Study plan updated', text: 'Your schedule and time estimates are up to date.', timeout: 6000, action: { label: 'Open', onClick: () => go('plan') } }) }
-        if (ev.type === 'bg_error') toast({ kind: 'error', title: ev.title || 'Background task failed', text: ev.message, timeout: 8000 })
-      }
-    } catch (e) { /* no events */ }
-    return () => es?.close()
+    return listen((ev) => {
+      if (ev.type === 'memory') toast({ kind: 'success', title: 'Memory updated', text: ev.summary, timeout: 7000, action: { label: 'View', onClick: () => go('settings', 'memory') } })
+      if (ev.type === 'notes') toast({ kind: 'success', title: 'Notes updated', text: ev.paths.join(', '), timeout: 7000, action: { label: 'Open', onClick: () => go('notes', ev.paths[0]) } })
+      if (ev.type === 'chats') loadChats()
+      if (ev.type === 'turn') window.dispatchEvent(new CustomEvent('scaffold:turn', { detail: ev.chat }))
+      if (ev.type === 'notes_card') window.dispatchEvent(new CustomEvent('scaffold:notescard', { detail: ev }))
+      if (ev.type === 'workspace') window.dispatchEvent(new CustomEvent('scaffold:workspace', { detail: ev.chat }))
+      if (ev.type === 'codex_pool') window.dispatchEvent(new CustomEvent('scaffold:codexpool', { detail: ev.status }))
+      if (ev.type === 'plan') { window.dispatchEvent(new Event('scaffold:plan')); toast({ kind: 'success', title: 'Study plan updated', text: 'Your schedule and time estimates are up to date.', timeout: 6000, action: { label: 'Open', onClick: () => go('plan') } }) }
+      if (ev.type === 'bg_error') toast({ kind: 'error', title: ev.title || 'Background task failed', text: ev.message, timeout: 8000 })
+    })
   }, [toast, loadChats])
 
   const newChat = async (firstMessage, meta, attachments) => {

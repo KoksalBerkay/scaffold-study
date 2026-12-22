@@ -4,7 +4,9 @@ Layout: question pages (a running header, then "30. Stem (id)", "A)", option tex
 A question has 3 to 5 options and is used only when its options and its key agree; the others are reported as skipped.
 
 Which file: the setting "quiz_file", or the only PDF in the materials folder whose name looks like a question bank.
-With several, the student chooses. Only the chosen file is ever opened."""
+With several, the student chooses. Only the chosen file is ever opened.
+
+A topic pack (workspace/topics/<fingerprint>.json, see topics.py) can correct wrong answers of that key and add questions."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from . import materials
-from .config import load_settings, materials_dir
+from .config import WORKSPACE, load_settings, materials_dir, read_json
 
 LETTERS = "ABCDE"
 MAX_CANDIDATES = 25
@@ -151,14 +153,42 @@ def bank(rel: str | None = None) -> dict | None:
             raise ValueError("No question in this PDF could be read safely.")
         _cache.clear()
         _cache[k] = {"file": p.name, "path": str(p.relative_to(root)), "questions": questions, "skipped": skipped}
-    return _cache[k]
+        _cache[k]["fingerprint"] = fingerprint(_cache[k])
+    return with_pack(_cache[k])
+
+
+def pack(bank: dict) -> dict:
+    """The student's topic pack for exactly this bank, or {}."""
+    data = read_json(WORKSPACE / "topics" / f"{fingerprint(bank)}.json", {})
+    return data if isinstance(data, dict) else {}
+
+
+def with_pack(bank: dict) -> dict:
+    """The bank with the pack's corrected answers ("key" keeps what the PDF says) and added questions."""
+    data = pack(bank)
+    if not data:
+        return bank
+    questions = {n: dict(q) for n, q in bank["questions"].items()}
+    for n, fix in (data.get("corrections") or {}).items():
+        q = questions.get(int(n)) if str(n).isdigit() else None
+        if not q or not isinstance(fix, dict):
+            continue
+        options = fix.get("options") or q["options"]
+        if len(options) == len(q["options"]) and fix.get("answer") in tuple(LETTERS[:len(options)]):
+            q.update(options=options, answer=fix["answer"], key=q["answer"])
+    for x in data.get("extra") or []:
+        if x.get("n") not in questions and x.get("answer") in tuple(LETTERS[:len(x["options"])]):
+            questions[x["n"]] = {"id": "", "page": 0, **{k: x[k] for k in ("n", "text", "options", "answer")}, "source": x.get("source") or ""}
+    return {**bank, "questions": questions, "fingerprint": fingerprint(bank)}
 
 
 def public(q: dict) -> dict:
-    return {k: q[k] for k in ("n", "id", "text", "options", "page")}
+    return {k: q[k] for k in ("n", "id", "text", "options", "page", "source") if k in q}
 
 
 def fingerprint(bank: dict) -> str:
     """Only reuse local study notes when the questions, options and key match."""
+    if bank.get("fingerprint"):
+        return bank["fingerprint"]
     payload = json.dumps(bank["questions"], sort_keys=True).encode()
     return hashlib.sha256(payload).hexdigest()

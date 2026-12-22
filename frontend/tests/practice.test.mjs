@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, tutorQuestion } from '../src/practice.js'
+import { clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -128,7 +128,7 @@ test('the tutor gets the chosen distractor and the key', () => {
   const text = tutorQuestion({ n: 30, id: '9981', text: 'Pick a letter.', options: ['one', 'two', 'three'] }, 'B', 'A')
   assert.match(text, /question 30 \(quiz id 9981\)/)
   assert.match(text, /I chose B\) two/)
-  assert.match(text, /key says A\) one/)
+  assert.match(text, /answer is A\) one/)
 })
 
 test('the clock never goes below zero', () => {
@@ -152,4 +152,27 @@ test('fifth option survives a request for help', () => {
 test('keys pick an option only when the question has it', () => {
   assert.deepEqual([letterForKey('e', 5), letterForKey('5', 5), letterForKey('A', 3)], ['E', 'E', 'A'])
   assert.deepEqual([letterForKey('e', 4), letterForKey('Enter', 5), letterForKey('', 5), letterForKey('x', 5)], [null, null, null, null])
+})
+
+test('not being sure asks the tutor for a full explanation', () => {
+  const text = tutorQuestion({ n: 3, text: 'Pick.', options: ['one', 'two', 'three'] }, '', 'C')
+  assert.match(text, /not sure\. The answer is C\) three/)
+  assert.doesNotMatch(text, /undefined/)
+})
+
+test('a topic session: what is due, the lesson once, the questions, the missed ones again', () => {
+  const ids = (s, again) => sessionSteps(s, again).map((x) => x.id)
+  const s = { review: [{ n: 1 }], lesson: 'Text', read: false, questions: [{ n: 2 }] }
+  assert.deepEqual(ids(s), ['review', 'lesson', 'questions'])
+  assert.deepEqual(ids({ ...s, review: [], read: true }, [{ n: 2 }]), ['questions', 'again'])
+})
+
+test('the state of a topic in one line', () => {
+  const t = { marks: ['new', 'new'], new: 2, helped: 1, back: null }
+  assert.equal(topicStatus(t), '2 questions, 1 seen before with help')
+  assert.equal(topicStatus({ ...t, marks: ['safe', 'new'], new: 1 }), '1 of 2 answered')
+  const done = { marks: ['safe', 'once'], new: 0, back: '2022-02-14' }
+  assert.equal(topicStatus(done, '2022-02-10'), '1 of 2 safe, back on 14 Feb')
+  assert.equal(topicStatus(done, '2022-02-14'), '1 of 2 safe, repeat today')
+  assert.equal(topicStatus({ marks: ['safe'], new: 0, ready: true }), 'Ready')
 })
