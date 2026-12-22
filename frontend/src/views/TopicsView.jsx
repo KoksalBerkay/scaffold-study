@@ -30,7 +30,7 @@ export default function Topics({ topic, onAsk }) {
   const kept = openSession()
   const going = kept?.id === topic && kept.s.file === data.file ? kept : null
   if (data.finished && !going && !repeat) return <Finished s={data} onRepeat={() => setRepeat(true)} />
-  return <Session s={going ? going.s : data} id={topic} kept={going} onAsk={onAsk} onEnd={(entry, missed) => (entry ? setReport({ entry, missed }) : close())} />
+  return <Session s={going ? { ...going.s, lesson: data.lesson } : data} id={topic} kept={going} onAsk={onAsk} onEnd={(entry, missed) => (entry ? setReport({ entry, missed }) : close())} />
 }
 
 /** A topic whose questions are all answered, opened again before any of them is due. */
