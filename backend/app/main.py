@@ -239,10 +239,10 @@ def raw_material(path: str):
 
 @app.get("/api/planner")
 def planner_state():
-    from . import jobs
+    from . import jobs, planmarks
     return {"setup": planner.load_setup(), "files": planner.read_plan(), "extras": planner.read_plan_extras(),
             "plan_dir": planner.plan_dir(),
-            "running": jobs.running("planner")}
+            "marks": planmarks.recent(), "running": jobs.running("planner")}
 
 
 def _start_planner(make):
@@ -317,7 +317,7 @@ def note_write(body: dict = Body(...)):
 
 
 # ---------------- chats (added in chat.py) ----------------
-from . import codexchat, codexpool, drills, notesagent, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
+from . import codexchat, codexpool, drills, notesagent, planmarks, practice, workspace  # noqa: E402,F401  (they register their routes on the chat router)
 from .chat import broadcast, router as chat_router  # noqa: E402
 app.include_router(chat_router)
 

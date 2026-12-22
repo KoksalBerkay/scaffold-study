@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import llm, materials
-from .config import WORKSPACE, load_settings, notes_dir, render_prompt
+from .config import WORKSPACE, load_settings, notes_dir, render_prompt, write_atomic
 from .files import parse_file_blocks, write_note
 
 DEFAULT_PLAN_DIR = "Study Plan"
@@ -27,6 +27,7 @@ These rules win over "fill each day". The student's own explicit wishes win over
 - Priority levels: when the plan files give exams a level (for example must pass, good chance, extra chance), a lower level never takes time from a higher one, not even when its exam comes first. If time is short, cut the lowest level first.
 - Decisions that belong to the student: which exams they sit, the priority levels, exam dates, the daily hours, and dropping a course. Never change these, or anything under a "Decisions" heading in the plan files, on your own. If a change looks wise, ask one short question, say what you would change and why, and leave the files as they are until they answer.
 - Check-ins are small: update the Quick Plan, and add one line for the day to the done log (the "Done" section of the Study Plan, or of the Quick Plan if there is none). Do not rewrite the other files at a check-in. Change them only for new facts (a new date, a decision, a new week), and then only the lines concerned.
+- The student marks tasks in the app, and the app then ticks them, adds them to the Done list and records the minutes. Do not add them twice. What is left for you: plan the rest of a partly done task, put a "not today" task back in its queue, and take finished work out of the queues.
 - Partial work counts. Write where it stopped and the minutes, and plan only what is left.
 - Missed tasks go back into their course's queue, in their old place, and are planned again when it is that course's turn. Never stack them on the next day, never keep a list of missed or overdue tasks, and do not comment on the delay.
 - Estimate by stage, and say which one you used: first encounter (learning it: 3-5 times the exam time), guided (solving it with help: 2-3 times), independent (solving it alone: 1-1.5 times), retry of a mistake (short: up to 1 time). One question can need several stages on different days. Reading a solution completes none of them.
@@ -183,19 +184,23 @@ async def log_progress(text: str):
     yield {"type": "done", "written": written}
 
 
+def task_text(line: str) -> str:
+    """A checklist line without its box: how a task is recognised when lines have moved."""
+    return re.sub(r"^\s*[-*] \[[ xX]\]\s*", "", line).strip()
+
+
 def toggle(line: int, checked: bool, name: str = "Quick Plan", text: str | None = None) -> str:
     """Tick a checklist line. `text` (the task as the UI saw it) guards against stale line numbers."""
     p = plan_file(name)
     lines = p.read_text().split("\n")
     i = line - 1
-    norm = lambda t: re.sub(r"^\s*[-*] \[[ xX]\]\s*", "", t).strip()  # noqa: E731
-    if text is not None and not (0 <= i < len(lines) and norm(lines[i]) == norm(text)):
-        matches = [j for j, l in enumerate(lines) if re.match(r"\s*[-*] \[[ xX]\]", l) and norm(l) == norm(text)]
+    if text is not None and not (0 <= i < len(lines) and task_text(lines[i]) == task_text(text)):
+        matches = [j for j, l in enumerate(lines) if re.match(r"\s*[-*] \[[ xX]\]", l) and task_text(l) == task_text(text)]
         if not matches:
             raise ValueError("This task changed since the page loaded. Reload the plan and try again.")
         i = matches[0]
     if not (0 <= i < len(lines)) or not re.match(r"\s*[-*] \[[ xX]\]", lines[i]):
         raise ValueError("That line is not a checklist item")
     lines[i] = re.sub(r"\[[ xX]\]", "[x]" if checked else "[ ]", lines[i], count=1)
-    p.write_text("\n".join(lines))
+    write_atomic(p, "\n".join(lines))
     return p.read_text()

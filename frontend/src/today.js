@@ -69,6 +69,27 @@ export function stillOpen(days, todayIso) {
   return [...open.values()]
 }
 
+/** A task line without its checkbox: how the server names the task in its marks (planner.task_text). */
+export const taskText = (t) => t.raw.replace(/^\s*[-*] \[[ xX]\]\s*/, '').trim()
+
+/** What the student saved for a task: {status, minutes, stop, …}, or null. A tick in the plan counts as done, and a done mark
+ *  only counts while the tick is there. "Not today" is over the next day; a partly done task stays partly done. */
+export function savedMark(t, marks, todayIso) {
+  const m = (marks || []).findLast((x) => x.task === taskText(t))
+  if (t.done) return m?.status === 'done' ? m : { status: 'done' }
+  if (!m || m.status === 'done' || (m.status === 'skip' && m.date !== todayIso)) return null
+  return m
+}
+
+/** The planner message for "Update my plan": what was marked today. The app has saved it already. */
+export function checkInMessage(label, rows, note) {
+  const said = { done: 'Done', part: 'Partly done', skip: 'Not today, back to its queue' }
+  const lines = rows.map(({ t, m }) => `- ${said[m.status]}: ${t.head}${t.from ? ` (planned for ${t.from})` : ''}`
+    + (m.status === 'skip' ? '' : m.minutes ? `, ${m.minutes} min${t.mins ? ` (planned ~${t.mins})` : ''}` : ', time not given')
+    + (m.stop ? `. Stopped at: ${m.stop}` : ''))
+  return [`Check-in for ${label}:`, lines.length ? `${lines.join('\n')}\n\nThe app has already saved this: ticks, Done list and minutes.` : '', note.trim(), 'Please update my plan.'].filter(Boolean).join('\n\n')
+}
+
 /** Today's tasks for a day of `size` minutes, in the plan's order: first the planned ones, then the extra ones a longer
  *  day has room for. The last one can be cut to a first part (`slice` minutes); a task without an estimate gets no
  *  invented one (`slice` is what is left of the day). */

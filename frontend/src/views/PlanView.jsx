@@ -6,6 +6,7 @@ import {
 import { api, apiRetry, follow, setBusy } from '../api'
 import Markdown, { splitFrontmatter } from '../components/Markdown'
 import TodayCard from '../components/TodayCard'
+import { savedMark } from '../today'
 import ChatView from './ChatView'
 import { FolderPicker, JobProgress, Modal, Pitch, Segmented, useToast } from '../components/ui'
 
@@ -320,10 +321,20 @@ export default function PlanView({ onStudy, onSolo }) {
     runJob('/api/planner/log', { text }, ['Reading your log', 'Recalibrating estimates and rescheduling', 'Updating files'], 'Plan updated with your progress.')
   }
 
-  const checkIn = async (message, doneTasks) => {
-    for (const t of doneTasks) {
-      try { await api('/api/planner/toggle', { method: 'POST', body: { line: t.line, checked: true, file: 'Quick Plan', text: t.raw } }) } catch (e) { /* the planner will still record it */ }
+  /** Save marks on plan tasks, or take the last one back. No model runs. Returns whether everything was saved. */
+  const mark = async (path, bodies) => {
+    let ok = true
+    try {
+      for (const body of bodies) await api(`/api/planner/${path}`, { method: 'POST', body })
+    } catch (e) {
+      ok = false
+      toast({ kind: 'error', text: [404, 405].includes(e.status) ? 'Scaffold was updated. Quit it and open it again, then this works.' : e.message, timeout: 9000 })
     }
+    await Promise.all([load(), loadPractice()])
+    return ok
+  }
+
+  const checkIn = async (message) => {
     try {
       await api('/api/chats/studyplanner/messages', { method: 'POST', body: { text: message } })
       window.location.hash = '/planchat'
@@ -331,6 +342,8 @@ export default function PlanView({ onStudy, onSolo }) {
   }
 
   const toggle = async (line, checked, text) => {
+    // a box that was ticked with Done also takes back its minutes and its line in the Done list
+    if (!checked && tab === 'Quick Plan' && savedMark({ raw: text, done: true }, state.marks).id) return mark('unmark', [{ line, text }])
     try {
       const r = await api('/api/planner/toggle', { method: 'POST', body: { line, checked, file: tab, text } })
       setState((st) => (st.extras?.[tab] != null ? { ...st, extras: { ...st.extras, [tab]: r.content } } : { ...st, files: { ...st.files, [tab]: r.content } }))
@@ -383,7 +396,7 @@ export default function PlanView({ onStudy, onSolo }) {
         </div>
       </header>
 
-      <TodayCard quickPlan={state.files['Quick Plan']} budget={budget} practice={practice} onSend={checkIn} onStudy={onStudy} onSolo={onSolo} onLogged={loadPractice} />
+      <TodayCard quickPlan={state.files['Quick Plan']} budget={budget} practice={practice} marks={state.marks} onMark={mark} onSend={checkIn} onStudy={onStudy} onSolo={onSolo} onLogged={loadPractice} />
 
       <div className="tabs">
         {allTabs.map((t) => (

@@ -725,6 +725,10 @@ input[type='range'] { padding: 0; accent-color: var(--accent); background: none;
 .today-task { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); }
 .today-task.done { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
 .today-task.skip { opacity: .7; }
+.today-task.marked { padding: 7px 12px; }
+.today-task.marked .today-task-head { min-width: 160px; color: var(--text-2); font-weight: 500; }
+.today-partly { display: flex; align-items: baseline; gap: 6px; color: var(--warn); }
+.today-foot-hint { width: 100%; }
 .today-task.time { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .today-task-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 2px; }
 .today-task-head { font-weight: 600; }

@@ -9,6 +9,7 @@ Everything else is in workspace/practice.json:
   quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs
   log      [{"id", "ts", "date", "kind", "task", "stage", "minutes", "counts", "enjoyment"}], optionally "mistake", "score"
   exam      the running or just finished exam, or null
+  marks     [Done, Did part and Not today on plan tasks], see planmarks.py
 
 An attempt is {"ts", "result": independent | guided | missed, "text"} and, when the Tutor marked it, "mistake". The chat panel's older got_it counts as guided (it
 is pressed after reading the answer) and again as missed. Endpoints run on the event loop and change files in one step."""
@@ -53,7 +54,7 @@ def load_store() -> dict:
     raw = read_json(p) if p.exists() else {}
     if not isinstance(raw, dict):  # never replace a history we could not read with an empty one
         raise HTTPException(503, "The practice history (practice.json) cannot be read.")
-    return {"starters": {}, "custom": [], "quiz": {}, "log": [], "exam": None, **raw}
+    return {"starters": {}, "custom": [], "quiz": {}, "log": [], "exam": None, "marks": [], **raw}
 
 
 def save_store(store: dict):
@@ -716,6 +717,9 @@ def planner_summary(days: int = 14) -> str:
         bits += [f"enjoyment {e['enjoyment']}/5"] if e.get("enjoyment") else []
         lines.append("- " + " · ".join(bits))
     parts = [head, f"Sessions, last {days} days:\n" + ("\n".join(lines) or "(none recorded)")]
+    from . import planmarks  # it uses this module
+    if marked := planmarks.summary(store, days):
+        parts.append(marked)
     talked = chat_time(days)
     if talked:
         parts.append("Time in chats, measured from message times (gaps count for at most 15 min). It can overlap with the sessions above, "

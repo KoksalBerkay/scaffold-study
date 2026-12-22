@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, tutorQuestion } from '../src/practice.js'
-import { aloneFirst, appLink, daySizes, firstAction, fitDay, isProject, parseDays, soloMessage, stillOpen } from '../src/today.js'
+import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
 hours_per_day: 2
@@ -33,6 +33,21 @@ test('earlier unfinished tasks stay in the queue, once, with their own line numb
   assert.deepEqual(names(open), ['Botany']) // the Music task is planned again today
   assert.equal(PLAN.split('\n')[open[0].line - 1], open[0].raw)
   assert.equal(stillOpen(parseDays(PLAN), '2022-03-20').length, 0)
+})
+
+test('a saved mark belongs to the task, and follows the tick in the plan', () => {
+  const [lab, paper] = parseDays(LONG_DAY)[0].tasks
+  const mark = (t, status, date = '2022-02-14') => ({ task: taskText(t), status, date, minutes: 45, stop: '' })
+  assert.equal(savedMark(lab, [], '2022-02-14'), null)
+  assert.equal(savedMark(lab, [mark(lab, 'skip')], '2022-02-14').status, 'skip')
+  assert.equal(savedMark(lab, [mark(lab, 'skip')], '2022-02-15'), null)
+  assert.equal(savedMark(lab, [mark(lab, 'part')], '2022-02-15').status, 'part')
+  assert.equal(savedMark(lab, [mark(lab, 'done')], '2022-02-14'), null) // unticked since
+  assert.deepEqual(savedMark(paper, undefined, '2022-02-14'), { status: 'done' }) // ticked in the list
+  assert.equal(savedMark(paper, [mark(paper, 'done')], '2022-02-14').minutes, 45)
+  const text = checkInMessage('Mon 14 Feb', [{ t: paper, m: mark(paper, 'done') }, { t: lab, m: mark(lab, 'skip') }], 'Hard one')
+  assert.match(text, /- Done: Botany, 3 May 2021 Q4, 45 min \(planned ~60\)\n- Not today, back to its queue: Lab 2/)
+  assert.match(text, /already saved.*\n\nHard one\n\nPlease update my plan\.$/)
 })
 
 test('extra tasks are never owed', () => {
