@@ -10,6 +10,15 @@ export const COUNT_LABEL = { independent: 'alone', guided: 'with help', missed: 
 
 export const MISTAKE_LABEL = { concept: 'The idea itself', method: 'Wrong approach', condition: 'Missed a condition or a part', calculation: 'Calculation slip', syntax: 'Syntax or notation', incomplete: 'Not finished' }
 export const VERDICT_LABEL = { correct: 'Correct', partly: 'Partly right', wrong: 'Not right yet', stuck: 'Explained' }
+/** What an update of the past-exam note did, in words. */
+export function noteText(note) {
+  if (note.status === 'undone') return 'Your note is back as it was.'
+  if (note.status === 'same') return 'Already in your notes. Nothing new to add.'
+  const names = { question: 'the question', solution: 'the official solution', lesson: 'a line about your mistake' }
+  const did = (note.did || []).map((d) => names[d])
+  return `Added ${did.length > 1 ? `${did.slice(0, -1).join(', ')} and ${did.at(-1)}` : did[0]} to your notes.`
+}
+
 export const LONG = 5 // minutes: a longer question that was missed comes back tomorrow, not in the same session
 
 /** "quiz/30" → { tab: 'quiz', rest: '30' }: the first question. "mistakes/Paper 1" names a paper or a course. */

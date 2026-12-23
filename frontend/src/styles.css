@@ -1111,6 +1111,15 @@ a.btn { text-decoration: none; }
 .practice-why { color: var(--text-2); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .practice-row { display: flex; align-items: center; gap: 6px; padding: 10px 4px; border-bottom: 1px solid var(--border); }
 .practice-row .grow, .practice-start .grow { min-width: 0; }
+.note-update { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--ok-soft); }
+.note-update > svg { flex: none; margin-top: 2px; color: var(--ok); }
+.note-update .grow { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.note-update .link { display: inline-flex; align-items: center; gap: 4px; }
+.note-update.failed { background: var(--bad-soft); }
+.note-update.failed > svg { color: var(--bad); }
+.practice-earlier { padding: 4px 4px 14px; }
+.practice-earlier .ws-answer:first-child { border-top: 0; }
+.practice-mine { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
 .practice-row .ws-practice-head, .practice-card .ws-practice-head { font-size: 14px; flex-wrap: wrap; }
 .tag.state-retry, .tag.count-missed, .tag.count-wrong, .btn.mark-missed:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .tag.state-retained, .tag.count-independent, .tag.count-correct, .btn.mark-independent:hover:not(:disabled) { background: var(--ok-soft); color: var(--ok); border-color: transparent; }

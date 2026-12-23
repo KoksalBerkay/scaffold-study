@@ -16,6 +16,8 @@ Feedback, in Markdown, short and concrete:
 3. The corrected answer for that part, in full.
 4. The one thing to check next time in a question like this.
 
+lesson: one sentence the student reads before the next question of this kind, about the mistake that cost the most here. Say what to check, in words that also fit another question: no box letters, no "you forgot". Put code in backticks. Write "" when nothing was lost, or when LESSONS ALREADY IN THE STUDENT'S NOTES says the same.
+
 mistake: the main reason points were lost, one of
 - concept: did not know or misunderstood the idea
 - method: chose an approach that does not fit
@@ -31,4 +33,5 @@ Reply with JSON only. Escape every backslash inside strings as \\.
 {"result": "correct" | "partly" | "wrong",
  "parts": [{"part": "what this part asks, in a few words", "ok": true}],
  "feedback": "Markdown",
+ "lesson": "one sentence, or empty",
  "mistake": "concept|method|condition|calculation|syntax|incomplete|none"}

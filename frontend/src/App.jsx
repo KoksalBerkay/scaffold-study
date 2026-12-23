@@ -87,7 +87,7 @@ function Shell() {
   useEffect(() => {
     return listen((ev) => {
       if (ev.type === 'memory') toast({ kind: 'success', title: 'Memory updated', text: ev.summary, timeout: 7000, action: { label: 'View', onClick: () => go('settings', 'memory') } })
-      if (ev.type === 'notes') toast({ kind: 'success', title: 'Notes updated', text: ev.paths.join(', '), timeout: 7000, action: { label: 'Open', onClick: () => go('notes', ev.paths[0]) } })
+      if (ev.type === 'notes' && !ev.quiet) toast({ kind: 'success', title: 'Notes updated', text: ev.paths.join(', '), timeout: 7000, action: { label: 'Open', onClick: () => go('notes', ev.paths[0]) } })
       if (ev.type === 'chats') loadChats()
       if (ev.type === 'turn') window.dispatchEvent(new CustomEvent('scaffold:turn', { detail: ev.chat }))
       if (ev.type === 'notes_card') window.dispatchEvent(new CustomEvent('scaffold:notescard', { detail: ev }))

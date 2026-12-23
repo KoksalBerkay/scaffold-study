@@ -50,7 +50,7 @@
 
 Practice history, chat workspaces and settings live in the ignored `workspace/` directory. Keep that directory private. The local quiz scores choices without calling a model. Asking the tutor for help, or handing in an answer for marking, sends the question, the saved answer and your answer to the configured tutor. The planner receives summaries of logged study sessions.
 
-The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering. A topic pack goes in `workspace/topics/<fingerprint>.json`: lessons, the questions of each topic, explanations, corrections of a wrong answer key and extra questions. `backend/app/topics.py` describes the format.
+The practice starter bank can be supplied as JSON at `workspace/starter-questions.json`; without it, add a question or start a tutor chat. Optional quiz notes can be stored in `workspace/quiz-notes/<fingerprint>.json` and are shown after answering. Prepared past-exam questions can go in `workspace/exam-notes/*.json`: after you hand one in, the app adds the question, its official solution and one line about your mistake to your own past-exam note, with Undo, and never changes your text. `backend/app/examnotes.py` describes the format. A topic pack goes in `workspace/topics/<fingerprint>.json`: lessons, the questions of each topic, explanations, corrections of a wrong answer key and extra questions. `backend/app/topics.py` describes the format.
 
 ## 🚀 How to run
 

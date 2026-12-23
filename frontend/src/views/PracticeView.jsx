@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, X, Zap } from 'lucide-react'
+import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, MessageSquareText, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, Undo2, X, Zap } from 'lucide-react'
 import { api, apiRetry, setBusy } from '../api'
 import Markdown from '../components/Markdown'
 import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
 import { Report, post, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
 import Topics from './TopicsView'
 
@@ -40,17 +40,64 @@ const Answer = ({ answer }) => <>
 </>
 
 /* ================= Questions alone, marked by the tutor ================= */
+/** What the marking added to the student's past-exam note, with a way back. */
+function NoteUpdate({ note, setNote, itemKey, busy, run }) {
+  if (!note) return null
+  const call = (path) => run(async () => setNote((await post(path, { key: itemKey })).note))
+  const failed = note.status === 'error'
+  return (
+    <div className={`note-update small ${failed ? 'failed' : ''}`} role="status">
+      <BookOpen size={15} />
+      <span className="grow">{failed ? <><b>Not saved to your notes.</b> {note.message}</> : <>{noteText(note)} {note.where && <span className="muted">{note.path.split('/').pop().replace(/\.md$/, '')}, {note.where}</span>}{note.message && <><br /><b>{note.message}</b></>}</>}</span>
+      {note.can_undo && <button className="link" disabled={busy} onClick={() => call('/api/practice/note/undo')}><Undo2 size={13} /> Undo</button>}
+      {(failed || note.status === 'undone') && <button className="link" disabled={busy} onClick={() => call('/api/practice/note')}>{failed ? 'Try again' : 'Add it again'}</button>}
+    </div>
+  )
+}
+
+const Parts = ({ parts, mistake }) => <>
+  {parts.map((p, i) => <span key={i} className={`tag ${p.ok ? 'count-correct' : 'count-wrong'}`}>{p.ok ? <Check size={11} /> : <X size={11} />} {p.part}</span>)}
+  {mistake && <span className="tag">{MISTAKE_LABEL[mistake]}</span>}
+</>
+
+/** The tutor's feedback on earlier attempts. It gives the solution away, so it opens only when asked for. */
+function Earlier({ itemKey }) {
+  const [list, setList] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => { api(`/api/practice/feedback?key=${encodeURIComponent(itemKey)}`).then(setList).catch((e) => setError(e.message)) }, [itemKey])
+  if (error) return <div className="callout">{error}</div>
+  return <div className="stack practice-earlier">{(list || []).map((a) => (
+    <div key={a.ts} className="ws-answer">
+      <div className="row"><b>{new Date(a.ts * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}: {VERDICT_LABEL[a.verdict]}</b><Parts parts={a.parts} mistake={a.mistake} /></div>
+      <Markdown source={a.feedback} />
+      {a.text && <details><summary className="muted small">Your answer</summary><pre className="practice-mine">{a.text}</pre></details>}
+    </div>
+  ))}</div>
+}
+
+function MistakeRow({ item, onTry }) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <div className="practice-row">
+      <div className="grow"><Head item={item} /><div className="muted small">{item.source && `${item.source} · `}{item.minutes} min · {item.why}</div></div>
+      {item.feedback && <button className="btn small ghost" aria-expanded={open} title="The tutor's feedback on your last tries. It shows the solution." onClick={() => setOpen(!open)}><MessageSquareText size={13} /> Feedback</button>}
+      <button className="btn small" onClick={onTry} aria-label={`Try ${item.skill}`}><Play size={13} /> Try</button>
+    </div>
+    {open && <Earlier itemKey={item.key} />}
+  </>
+}
+
 function Marked({ marked, setMarked, itemKey, busy, run }) {
   const [disagree, setDisagree] = useState(false)
-  const correct = (result) => run(async () => { await post('/api/practice/correct', { key: itemKey, result }); setMarked({ ...marked, result }); setDisagree(false) })
+  const correct = (result) => run(async () => { const r = await post('/api/practice/correct', { key: itemKey, result }); setMarked({ ...marked, result, note: r.note }); setDisagree(false) })
   return (
     <div className="ws-answer stack">
       <div className="row">
         <b className={marked.verdict === 'correct' ? 'ok' : ''}>{VERDICT_LABEL[marked.verdict]}</b>
-        {marked.parts.map((p, i) => <span key={i} className={`tag ${p.ok ? 'count-correct' : 'count-wrong'}`}>{p.ok ? <Check size={11} /> : <X size={11} />} {p.part}</span>)}
-        {marked.mistake && <span className="tag">{MISTAKE_LABEL[marked.mistake]}</span>}
+        <Parts parts={marked.parts} mistake={marked.mistake} />
       </div>
       <Markdown source={marked.feedback} />
+      <NoteUpdate note={marked.note} setNote={(note) => setMarked({ ...marked, note })} itemKey={itemKey} busy={busy} run={run} />
       <details><summary className="muted small">Saved answer</summary><Answer answer={marked} /></details>
       {marked.verdict !== 'stuck' && (disagree ? <MarkButtons busy={busy} onMark={correct} />
         : <div className="muted small">Counted as: {COUNT_LABEL[marked.result]}. <button className="link" onClick={() => setDisagree(true)}>Change it</button></div>)}
@@ -59,6 +106,7 @@ function Marked({ marked, setMarked, itemKey, busy, run }) {
 }
 
 function DueSession({ items, onEnd }) {
+  const toast = useToast()
   const [busy, run] = useRun()
   const session = useSession('practice', items.length === 1 ? items[0].source || items[0].skill : 'Mixed practice')
   const [queue, setQueue] = useState(items)
@@ -92,7 +140,11 @@ function DueSession({ items, onEnd }) {
       .then((ok) => { setMarking(''); if (!ok) setFailed(true) })
   }
   const reveal = () => run(async () => setAnswer(await post('/api/practice/reveal', { key: item.key, text })))
-  const markSelf = (result) => run(async () => { await post('/api/practice/result', { key: item.key, result, text }); await next(result) })
+  const markSelf = (result) => run(async () => {
+    const { note } = await post('/api/practice/result', { key: item.key, result, text })
+    if (note) toast(note.status === 'error' ? { kind: 'error', text: `Not saved to your notes. ${note.message}`, timeout: 12000 } : { kind: 'success', text: noteText(note) })
+    await next(result)
+  })
   const skip = () => run(async () => { await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
   const closed = !!marked || !!answer
@@ -144,12 +196,7 @@ function Mistakes({ data, reload, only }) {
       {courses.map(([course, items]) => (
         <details key={course} open={courses.length === 1}>
           <summary><b>{course}</b> <span className="muted small">{items.filter((x) => x.state === 'retained').length} of {items.length} retained</span></summary>
-          {items.map((x) => (
-            <div key={x.key} className="practice-row">
-              <div className="grow"><Head item={x} /><div className="muted small">{x.source && `${x.source} · `}{x.minutes} min · {x.why}</div></div>
-              <button className="btn small" onClick={() => setRunning([x])} aria-label={`Try ${x.skill}`}><Play size={13} /> Try</button>
-            </div>
-          ))}
+          {items.map((x) => <MistakeRow key={x.key} item={x} onTry={() => setRunning([x])} />)}
         </details>
       ))}
     </div>

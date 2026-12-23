@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, mistakesByCourse, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
+import { clock, letterForKey, mistakesByCourse, noteText, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -175,4 +175,11 @@ test('the state of a topic in one line', () => {
   assert.equal(topicStatus(done, '2022-02-10'), '1 of 2 safe, back on 14 Feb')
   assert.equal(topicStatus(done, '2022-02-14'), '1 of 2 safe, repeat today')
   assert.equal(topicStatus({ marks: ['safe'], new: 0, ready: true }), 'Ready')
+})
+
+test('a note update says what was added', () => {
+  assert.equal(noteText({ status: 'saved', did: ['question', 'solution', 'lesson'] }), 'Added the question, the official solution and a line about your mistake to your notes.')
+  assert.equal(noteText({ status: 'saved', did: ['lesson'] }), 'Added a line about your mistake to your notes.')
+  assert.match(noteText({ status: 'same', did: [] }), /Nothing new/)
+  assert.match(noteText({ status: 'undone', did: ['lesson'] }), /back as it was/)
 })

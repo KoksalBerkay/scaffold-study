@@ -13,7 +13,8 @@ Everything else is in workspace/practice.json:
   exam      the running or just finished exam, or null
   marks     [Done, Did part and Not today on plan tasks], see planmarks.py
 
-An attempt is {"ts", "result": independent | guided | missed, "text"} and, when the Tutor marked it, "mistake". The chat panel's older got_it counts as guided (it
+An attempt is {"ts", "result": independent | guided | missed, "text"} and, when the Tutor marked it, "mistake", "verdict", "parts",
+"feedback" and "lesson". "note" is what examnotes.py wrote into the student's past-exam note after it. The chat panel's older got_it counts as guided (it
 is pressed after reading the answer) and again as missed. Endpoints run on the event loop and change files in one step."""
 from __future__ import annotations
 
@@ -26,8 +27,8 @@ import uuid
 
 from fastapi import Body, HTTPException
 
-from . import chat, llm, quiz, workspace
-from .chat import router
+from . import chat, examnotes, llm, quiz, workspace
+from .chat import broadcast, router
 from .config import WORKSPACE, load_settings, read_json, render_prompt, save_settings, write_atomic
 from .practice_bank import STARTERS
 
@@ -128,7 +129,8 @@ def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -
     kind = q.get("kind") or "apply"
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
             "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")),
-            "draft": record.get("draft") or "", **progress(record, today, seen), **where}
+            "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
+            **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
     return view
@@ -304,8 +306,8 @@ async def reveal(body: dict = Body(...)):
     return _shown_answer(q)
 
 
-def _record(key, result, text, mistake: str = "", replace: bool = False):
-    """Add an attempt, or with `replace` correct the result of the last one."""
+def _record(key, result, text, mistake: str = "", replace: bool = False, **marking):
+    """Add an attempt, or with `replace` correct the result of the last one. `marking`: what the Tutor said about it."""
     if result not in MARKS:
         raise HTTPException(400, "The result is independent, guided or missed.")
     q, record, save = _open(key)
@@ -315,7 +317,10 @@ def _record(key, result, text, mistake: str = "", replace: bool = False):
             raise HTTPException(409, "There is no attempt to correct.")
         past = [*past[:-1], {k: v for k, v in {**past[-1], "result": result}.items() if k != "mistake" or result != "independent"}]
     else:
-        past = [*past, {"ts": time.time(), "result": result, "text": _text(text), **({"mistake": mistake} if mistake else {})}]
+        for a in past:  # only the last update of a note can be undone
+            (a.get("note") or {}).pop("undo", None)
+        past = [*past, {"ts": time.time(), "result": result, "text": _text(text), **({"mistake": mistake} if mistake else {}),
+                        **{k: v for k, v in marking.items() if v}}]
     record["attempts"] = past[-50:]
     record["status"] = "again" if result == "missed" else "got_it"
     record.pop("draft", None)
@@ -323,6 +328,37 @@ def _record(key, result, text, mistake: str = "", replace: bool = False):
     if result == "missed" and _length(q) >= LONG:
         record["skip_until"] = _tomorrow()
     save()
+
+
+def _last(key) -> tuple[dict, object]:
+    """(the last attempt of a question, a function that saves it)."""
+    _, record, save = _open(key)
+    if not record.get("attempts"):
+        raise HTTPException(409, "There is no attempt yet.")
+    return record["attempts"][-1], save
+
+
+def _shown_note(note: dict | None) -> dict | None:
+    return {**{k: v for k, v in note.items() if k != "undo"}, "can_undo": bool(note.get("undo"))} if note else None
+
+
+def _save_note(key) -> dict | None:
+    """Write the last attempt into the student's past-exam note, if this question was prepared for it."""
+    if not examnotes.find(key):
+        return None
+    attempt, save = _last(key)
+    note = examnotes.save(key, attempt.get("lesson") or "")
+    if note:
+        attempt["note"] = note
+        save()
+        _tell(note)
+    return _shown_note(note)
+
+
+def _tell(note: dict):
+    """An open Notes page reads the note again, so it cannot save an older copy over it."""
+    if note.get("path") and note["status"] != "error":
+        broadcast({"type": "notes", "paths": [note["path"]], "chat": None, "quiet": True})  # the page shows the update itself
 
 
 def _tomorrow() -> str:
@@ -346,9 +382,11 @@ async def check(body: dict = Body(...)):
     record["draft"] = text  # kept if the marking fails
     save()
     asked, reference = _image_paths(q, "images"), _image_paths(q, "answer_images")
+    known = examnotes.lessons(key)
     message = (f"QUESTION{f' ({len(asked)} images)' if asked else ''}:\n{q['prompt']}\n\n"
                f"REFERENCE ANSWER{f' ({len(reference)} images)' if reference else ''}:\n{q.get('answer') or ('(in the images)' if reference else '(none saved)')}\n\n"
                + (f"WHAT WENT WRONG IN AN EARLIER ATTEMPT:\n{q['comment']}\n\n" if q.get("comment") else "")
+               + ("LESSONS ALREADY IN THE STUDENT'S NOTES:\n" + "\n".join(known) + "\n\n" if known else "")
                + f"THE STUDENT'S ANSWER{f' ({len(photos)} images)' if photos else ''}:\n" + ("\n\n".join(x for x in (text, extra) if x) or "(blank)")
                + ("\n\nThe student pressed “I'm stuck” here." if stuck else ""))
     try:
@@ -362,9 +400,10 @@ async def check(body: dict = Body(...)):
     right = verdict.get("result") == "correct" and all(p["ok"] for p in parts)  # one missing part is not a pass
     result = "guided" if stuck else "independent" if right else "missed"
     mistake = verdict.get("mistake") if verdict.get("mistake") in MISTAKES and result != "independent" else ""
-    _record(key, result, text, mistake)
-    return {"result": result, "verdict": "stuck" if stuck else "correct" if right else "partly" if verdict["result"] == "correct" else verdict["result"],
-            "parts": [] if stuck else parts, "feedback": chat.normalize_math(verdict["feedback"]), "mistake": mistake, **_shown_answer(q)}
+    said = {"verdict": "stuck" if stuck else "correct" if right else "partly" if verdict["result"] == "correct" else verdict["result"],
+            "parts": [] if stuck else parts, "feedback": chat.normalize_math(verdict["feedback"])}
+    _record(key, result, text, mistake, **said, lesson="" if result == "independent" else _text(verdict.get("lesson"), 400))
+    return {"result": result, "mistake": mistake, **said, "note": _save_note(key), **_shown_answer(q)}
 
 
 @router.post("/api/practice/correct")
@@ -372,14 +411,48 @@ async def correct_mark(body: dict = Body(...)):
     """The student disagrees with the marking: change the result of the last attempt."""
     _refuse_locked(body.get("key"))
     _record(body.get("key"), body.get("result"), "", replace=True)
-    return {"ok": True}
+    attempt, save = _last(body.get("key"))
+    note = attempt.get("note")
+    if body.get("result") == "independent" and note and note["status"] == "saved" and "lesson" in note["did"]:  # there was no mistake to remember
+        attempt["note"] = note = examnotes.undo(body.get("key"), note, only_lesson=True)
+        save()
+        _tell(note)
+    return {"ok": True, "note": _shown_note(note)}
 
 
 @router.post("/api/practice/result")
 async def mark(body: dict = Body(...)):
     _refuse_locked(body.get("key"))
     _record(body.get("key"), body.get("result"), body.get("text"))
-    return {"ok": True}
+    return {"ok": True, "note": _save_note(body.get("key"))}
+
+
+@router.get("/api/practice/feedback")
+async def feedback(key: str):
+    """What the Tutor said about the earlier attempts, newest first. It contains the solution, so it is only shown on request."""
+    _refuse_locked(key)
+    _, record, _ = _open(key)
+    return [{"ts": a["ts"], "result": LEGACY.get(a["result"], a["result"]), "text": a.get("text") or "", "note": _shown_note(a.get("note")),
+             **{k: a.get(k) or d for k, d in (("verdict", ""), ("parts", []), ("feedback", ""), ("mistake", ""))}}
+            for a in reversed(record.get("attempts") or []) if a.get("feedback")]
+
+
+@router.post("/api/practice/note")
+async def save_note(body: dict = Body(...)):
+    """Try again to write the last attempt into the note."""
+    _refuse_locked(body.get("key"))
+    return {"note": _save_note(body.get("key"))}
+
+
+@router.post("/api/practice/note/undo")
+async def undo_note(body: dict = Body(...)):
+    attempt, save = _last(body.get("key"))
+    if not (attempt.get("note") or {}).get("undo"):
+        raise HTTPException(409, "There is nothing to undo.")
+    attempt["note"] = examnotes.undo(body.get("key"), attempt["note"])
+    save()
+    _tell(attempt["note"])
+    return {"note": _shown_note(attempt["note"])}
 
 
 @router.post("/api/practice/skip")
@@ -488,6 +561,7 @@ async def mark_exam(body: dict = Body(...)):
         raise HTTPException(409, "Finish the exam before you mark it.")
     if key not in e["marks"]:
         _record(key, body.get("result"), e["answers"].get(key))
+        _save_note(key)
     store = load_store()  # _record may have saved the same file
     store["exam"]["marks"].setdefault(key, body.get("result"))
     save_store(store)
