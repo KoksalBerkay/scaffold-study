@@ -141,7 +141,21 @@ class Saved(unittest.IsolatedAsyncioTestCase):
                 await self.hand_in()
                 self.assertNotEqual(self.note.read_text(), text)
                 await practice.undo_note({"key": self.key})
-                self.assertEqual(self.note.read_text().rstrip("\n"), text.rstrip("\n"), (exam, n))
+                same = (lambda t: t) if exam == "5 July 2021 Exam" else (lambda t: t.rstrip("\n"))
+                self.assertEqual(same(self.note.read_text()), same(text), (exam, n))
+
+    async def test_undo_of_one_question_keeps_the_others_of_a_new_paper(self):
+        first, second = ({**Q, "exam": "5 July 2021 Exam", "exercise": n} for n in (1, 2))
+        self.pack(first)
+        saved = examnotes.save(self.key, L)
+        self.pack(second)
+        examnotes.save(self.key, L)
+        self.pack(first)
+        self.assertEqual(examnotes.undo(self.key, saved)["status"], "undone")
+        text = self.note.read_text()
+        self.assertTrue(text.startswith(NOTE))
+        self.assertIn("## 5 July 2021 Exam\n### Exercise 2 (2 pts)", text)
+        self.assertNotIn("### Exercise 1 (2 pts)", text)
 
     async def test_undo_leaves_a_section_the_student_changed(self):
         await self.hand_in()

@@ -174,6 +174,59 @@ class Exam(Fresh):
             await practice.save_exam({"answers": {}})
 
 
+class KeptPaper(Fresh):
+    """A past paper that stays unseen until its timed exam."""
+    PAPER = "3 May 2021"
+
+    async def asyncSetUp(self):
+        store = practice.load_store()
+        store["custom"] = [{"id": f"p{n}", "skill": f"Leaf {n}", "prompt": f"SECRET {n}", "answer": f"ANSWER {n}", "kind": "apply", "created": 1, "attempts": [],
+                            "course": "Botany", "source": f"{self.PAPER}, Q{n}", "minutes": 10, "timed": 60} for n in (4, 5, 11)]
+        practice.save_store(store)
+
+    async def test_it_shows_up_only_as_a_paper(self):
+        seen = await practice.overview()
+        self.assertEqual(seen["papers"], [{"name": self.PAPER, "course": "Botany", "minutes": 60, "questions": 3}])
+        self.assertNotIn("SECRET", json.dumps(seen))
+        self.assertIn(f"Botany, {self.PAPER}: 3 questions, 60 min", practice.planner_summary())
+        other = await practice.start_exam({"minutes": 240})
+        self.assertNotIn("SECRET", json.dumps(other))
+
+    async def test_exam_of_the_paper(self):
+        exam = await practice.start_exam({"minutes": 60, "paper": self.PAPER})
+        self.assertEqual([i["key"] for i in exam["items"]], ["custom:p4", "custom:p5", "custom:p11"])
+        self.assertNotIn("ANSWER", json.dumps(await practice.overview()))
+        with self.assertRaises(HTTPException):
+            await practice.reveal({"key": "custom:p4"})
+        await practice.finish_exam({"answers": {"custom:p4": "mine", "custom:p5": "also mine"}})
+        seen = await practice.overview()
+        self.assertEqual(seen["papers"], [])
+        self.assertEqual([(i["paper"], i["due"]) for i in seen["items"] if i["key"].startswith("custom:")], [(True, False)] * 3)
+
+        async def says(*a, **k):
+            return json.dumps({"result": "wrong", "parts": [], "feedback": "Look at the leaf.", "lesson": "Check the leaf.", "mistake": "concept"})
+        with mock.patch.object(practice.llm, "complete", says):
+            done = await practice.mark_exam({"key": "custom:p4", "tutor": True})
+        with mock.patch.object(practice.llm, "complete", side_effect=AssertionError("a blank needs no tutor")):
+            done = await practice.mark_exam({"key": "custom:p11", "tutor": True})
+        items = {i["key"]: i for i in done["items"]}
+        self.assertEqual((items["custom:p4"]["mark"], items["custom:p4"]["marked"]["feedback"]), ("missed", "Look at the leaf."))
+        self.assertEqual((items["custom:p11"]["mark"], items["custom:p11"].get("marked")), ("missed", None))
+        self.assertIsNone(items["custom:p5"]["mark"])
+        await practice.correct_mark({"key": "custom:p4", "result": "independent"})
+        entry = await practice.close_exam()
+        self.assertEqual((entry["task"], entry["counts"]), (f"Timed exam, {self.PAPER}", {"independent": 1, "missed": 1, "blank": 1}))
+
+    async def test_a_failed_marking_can_be_done_again(self):
+        await practice.start_exam({"minutes": 60, "paper": self.PAPER})
+        await practice.finish_exam({"answers": {"custom:p4": "mine"}})
+        with mock.patch.object(practice.llm, "complete", side_effect=practice.llm.LLMError("offline")):
+            with self.assertRaises(HTTPException):
+                await practice.mark_exam({"key": "custom:p4", "tutor": True})
+        done = await practice.mark_exam({"key": "custom:p4", "result": "guided"})
+        self.assertEqual([i["mark"] for i in done["items"]], ["guided", None, None])
+
+
 class Marking(Fresh):
     """The Tutor marks an answer written alone."""
 

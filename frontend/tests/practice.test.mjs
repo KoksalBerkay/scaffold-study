@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, mistakesByCourse, noteText, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
+import { clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -104,6 +104,14 @@ test('exam mistakes are grouped by course, retained ones last', () => {
   const got = mistakesByCourse(items)
   assert.deepEqual(Object.fromEntries(Object.entries(got).map(([c, l]) => [c, l.map((x) => x.key)])), { Botany: [3, 2, 1], Other: [5] })
   assert.deepEqual(Object.keys(mistakesByCourse(items, 'botany')), ['Botany'])
+})
+
+test('questions of an older paper wait behind the paper until they are tried', () => {
+  const items = [{ paper: true, course: 'Botany', source: '3 May 2021, Q4', state: 'new' }, { paper: true, course: 'Botany', source: '3 May 2021, Q5', state: 'retry' },
+    { paper: true, course: 'Botany', source: '3 May 2021, Q6', state: 'new' }, { from_exam: true, course: 'Botany', source: '4 June 2021, Q1', state: 'new' }]
+  assert.deepEqual(openPapers(items), [{ name: '3 May 2021', course: 'Botany', left: 2 }])
+  assert.deepEqual(mistakesByCourse(items).Botany.map((x) => x.source), ['3 May 2021, Q5', '4 June 2021, Q1'])
+  assert.equal(mistakesByCourse(items, '3 May 2021').Botany.length, 3)
 })
 
 test('a task starts with a named place', () => {

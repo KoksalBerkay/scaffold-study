@@ -6,7 +6,7 @@ import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
 import { Report, post, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
 import Topics from './TopicsView'
 
@@ -186,6 +186,7 @@ function Mistakes({ data, reload, only }) {
   if (running) return <DueSession items={running} onEnd={(entry, missed) => { setRunning(null); setReport(entry && { entry, missed }); reload() }} />
   if (report) return <Report {...report} onClose={() => { setReport(null); reload() }} />
   const courses = Object.entries(mistakesByCourse(data.items, only))
+  const papers = only ? [] : openPapers(data.items)
   return (
     <div className="stack">
       <div className="card practice-start"><div className="grow">
@@ -199,6 +200,15 @@ function Mistakes({ data, reload, only }) {
           {items.map((x) => <MistakeRow key={x.key} item={x} onTry={() => setRunning([x])} />)}
         </details>
       ))}
+      {papers.length > 0 && <div>
+        <b>More past papers</b> <span className="muted small">New questions, for when you have extra time. They are never due on their own.</span>
+        {papers.map((p) => (
+          <div key={p.course + p.name} className="practice-row">
+            <div className="grow">{p.name}<div className="muted small">{p.course && `${p.course} · `}{p.left} question{p.left > 1 ? 's' : ''} not tried yet</div></div>
+            <a className="btn small" href={`#/practice/mistakes/${encodeURIComponent(p.name)}`}>Open</a>
+          </div>
+        ))}
+      </div>}
     </div>
   )
 }
@@ -215,7 +225,7 @@ function Due({ data, reload, onAsk }) {
   if (report) return <Report {...report} onClose={() => { setReport(null); reload() }} />
   const due = data.items.filter((x) => x.due)
   const waiting = data.items.filter((x) => x.from_exam && x.state === 'new').length
-  const rest = data.items.filter((x) => !x.due && !(x.from_exam && x.state === 'new'))
+  const rest = data.items.filter((x) => !x.due && !((x.from_exam || x.paper) && x.state === 'new'))
   const list = (items) => items.map((x) => (
     <div key={x.key} className="practice-row">
       <div className="grow"><Head item={x} /><div className="muted small">{x.why}{!x.due && `, next on ${x.due_on}`}{x.title && ` · ${x.course || x.title}`}</div></div>
@@ -321,10 +331,13 @@ function Quiz({ onAsk, from: planned }) {
 }
 
 /* ================= Timed exam ================= */
+const examLabel = (exam, x, i) => (exam.paper && x.source ? x.source.split(', Q').at(-1).replace(/^/, 'Question ') : `Question ${i + 1}`)
+
 function ExamRunning({ exam, onExam }) {
   const [busy, run] = useRun()
   const [answers, setAnswers] = useState(() => Object.fromEntries(exam.items.map((x) => [x.key, x.text])))
   const [left, setLeft] = useState(exam.ends - Date.now() / 1000)
+  const [asking, setAsking] = useState(false) // a stray click must not show the solutions of a paper kept for this exam
   const latest = useRef(answers)
   latest.current = answers
   const sent = useRef(false)
@@ -352,18 +365,20 @@ function ExamRunning({ exam, onExam }) {
       <div className="card exam-bar">
         <span className={`exam-clock ${left < 60 ? 'bad-text' : ''}`} role="timer"><Timer size={17} /> {clock(left)}</span>
         <span className="muted small grow">{answered} of {exam.items.length} answered. Answers stay hidden until you finish.{exam.penalty > 0 && ` A wrong answer costs ${Number(exam.penalty.toFixed(2))}, a blank costs nothing.`}</span>
-        <button className="btn primary" disabled={busy} onClick={finish}>Finish exam</button>
+        {asking && <span className="small">{answered < exam.items.length ? `${exam.items.length - answered} still blank. ` : ''}Finish and see the solutions?</span>}
+        {asking && <button className="btn" onClick={() => setAsking(false)}>Keep working</button>}
+        <button className="btn primary" disabled={busy} onClick={() => (asking || !exam.paper ? finish() : setAsking(true))}>{asking ? 'Yes, finish' : 'Finish exam'}</button>
       </div>
       {exam.items.map((x, i) => (
         <div key={x.key} className="card stack practice-card">
-          <b className="small muted">Question {i + 1}</b>
+          <b className="small muted">{examLabel(exam, x, i)}</b>
           {x.question ? <>
             <p className="quiz-text">{x.question.text}</p>
             <Options q={x.question} choice={answers[x.key]} onPick={(l) => { set(x.key, l); save({ [x.key]: l }) }} />
           </> : <>
             <Markdown source={x.prompt} />
             <Images urls={x.images} label="Question" />
-            <textarea rows={5} value={answers[x.key]} aria-label={`Answer to question ${i + 1}`} onChange={(e) => set(x.key, e.target.value)} onBlur={() => save()} />
+            <textarea rows={exam.paper && x.images.length ? 12 : 5} value={answers[x.key]} aria-label={`Answer to question ${i + 1}`} onChange={(e) => set(x.key, e.target.value)} onBlur={() => save()} />
           </>}
         </div>
       ))}
@@ -373,16 +388,22 @@ function ExamRunning({ exam, onExam }) {
 
 function ExamReview({ exam, onExam, onClosed }) {
   const [busy, run] = useRun()
+  const [marking, setMarking] = useState('')
   const open = exam.items.filter((x) => !x.mark).length
+  const written = !exam.items.some((x) => x.question)
+  const tutor = (items) => run(async () => { // one after the other, so each mark is on screen and saved as soon as it is there
+    try { for (const x of items) { setMarking(x.key); onExam(await post('/api/practice/exam/mark', { key: x.key, tutor: true })) } } finally { setMarking('') }
+  })
   return (
     <div className="stack">
       <div className="card exam-bar">
-        <span className="grow"><b>Exam finished{exam.score ? `: ${exam.score.points} of ${exam.score.of} points` : ''}.</b> <span className="muted small">{open ? `Compare and mark ${open} answer${open > 1 ? 's' : ''}.` : 'Everything is marked.'}</span></span>
-        <button className="btn primary" disabled={busy} onClick={() => run(async () => onClosed(await post('/api/practice/exam/close')))}>See the report</button>
+        <span className="grow"><b>Exam finished{exam.score ? `: ${exam.score.points} of ${exam.score.of} points` : ''}.</b> <span className="muted small">{marking ? `The tutor is marking, ${open} to go. Stay on this page.` : open ? `${open} answer${open > 1 ? 's' : ''} to mark.` : 'Everything is marked.'}</span></span>
+        {written && open > 0 && <button className="btn primary" disabled={busy} onClick={() => tutor(exam.items.filter((x) => !x.mark))}>{marking ? <Loader2 size={15} className="spin" /> : <Send size={15} />} Let the tutor mark {open === exam.items.length ? 'everything' : 'the rest'}</button>}
+        <button className={`btn ${written && open ? '' : 'primary'}`} disabled={busy} onClick={() => run(async () => onClosed(await post('/api/practice/exam/close')))}>See the report</button>
       </div>
       {exam.items.map((x, i) => (
         <div key={x.key} className="card stack practice-card">
-          <div className="row between"><b className="small muted">Question {i + 1}</b>{x.mark && <span className={`tag count-${x.mark}`}>{x.question ? { independent: 'correct', missed: 'wrong' }[x.mark] || 'blank' : COUNT_LABEL[x.mark]}</span>}</div>
+          <div className="row between"><b className="small muted">{examLabel(exam, x, i)}</b>{x.mark && <span className={`tag count-${x.mark}`}>{x.question ? { independent: 'correct', missed: 'wrong' }[x.mark] || 'blank' : COUNT_LABEL[x.mark]}</span>}</div>
           {x.question ? <>
             <p className="quiz-text">{x.question.text}</p>
             <Options q={x.question} choice={x.text} answer={x.answer} onPick={() => {}} disabled />
@@ -391,10 +412,12 @@ function ExamReview({ exam, onExam, onClosed }) {
             <Markdown source={x.prompt} />
             <Images urls={x.images} label="Question" />
             <div className="exam-mine"><span className="muted tiny">Your answer</span><p>{x.text || '(blank)'}</p></div>
-            <div className="ws-answer">
+            {x.marked ? <Marked marked={x.marked} itemKey={x.key} busy={busy} run={run}
+              setMarked={(m) => onExam({ ...exam, items: exam.items.map((y) => (y.key === x.key ? { ...y, mark: m.result, marked: m } : y)) })} /> : <div className="ws-answer">
+              {marking === x.key && <p className="muted small"><Loader2 size={13} className="spin" /> The tutor is marking this answer</p>}
               <Answer answer={x} />
               {!x.mark && <MarkButtons busy={busy} onMark={(result) => run(async () => onExam(await post('/api/practice/exam/mark', { key: x.key, result })))} />}
-            </div>
+            </div>}
           </>}
         </div>
       ))}
@@ -414,8 +437,17 @@ function Exam({ data, reload, source: planned }) {
   if (report) return <Report entry={report} onClose={() => { setReport(null); reload() }} />
   if (exam?.finished) return <ExamReview exam={exam} onExam={setExam} onClosed={(entry) => { setExam(null); setReport(entry) }} />
   if (exam) return <ExamRunning key={exam.id} exam={exam} onExam={setExam} />
-  return (
-    <div className="card stack practice-card">
+  const wanted = planned && planned !== 'quiz' ? planned : ''
+  const papers = data.papers.filter((p) => !wanted || p.name === wanted)
+  return <div className="stack">
+    {papers.map((p) => (
+      <div key={p.course + p.name} className="card practice-start">
+        <div className="grow"><h2>{p.name}</h2><div className="muted small">{p.course && `${p.course} · `}{p.questions} questions · {p.minutes} min. You see the questions when you start, and the solutions when you finish.</div></div>
+        <button className="btn primary" disabled={busy} onClick={() => run(async () => setExam(await post('/api/practice/exam', { minutes: p.minutes, paper: p.name })))}><Play size={15} /> Start the clock</button>
+      </div>
+    ))}
+    {wanted && !papers.length && <div className="callout">You already did this paper. <a href={`#/practice/mistakes/${encodeURIComponent(wanted)}`}>See its questions</a></div>}
+    {!wanted && <div className="card stack practice-card">
       <div><h2>Timed exam</h2><div className="muted small">No answers and no hints until you finish or the time runs out. Then you compare, mark, and get a report.</div></div>
       <Segmented options={[{ value: 'practice', label: 'My practice questions' }, { value: 'quiz', label: 'Multiple-choice quiz' }]} value={source} onChange={setSource} />
       <div className="row practice-form">
@@ -427,8 +459,8 @@ function Exam({ data, reload, source: planned }) {
         </>}
         <button className="btn primary" disabled={busy} onClick={() => run(async () => setExam(await post('/api/practice/exam', source === 'quiz' ? { source, ...quiz } : { minutes, source })))}><Play size={15} /> Start the clock</button>
       </div>
-    </div>
-  )
+    </div>}
+  </div>
 }
 
 /* ================= Own question ================= */

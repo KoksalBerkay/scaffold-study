@@ -27,13 +27,24 @@ export function practiceRoute(arg) {
   return { tab, rest: rest.join('/') }
 }
 
-/** Mistakes from graded exams, by course: { course: items }, the ones not retained yet first. `only`: part of the course or source. */
+/** Mistakes from graded exams, by course: { course: items }, the ones not retained yet first. `only`: part of the course or source.
+ * Questions of other past papers count once they were tried, or when `only` asks for them. */
 export function mistakesByCourse(items, only = '') {
   const out = {}
-  const wanted = (x) => x.from_exam && `${x.course} ${x.source}`.toLowerCase().includes(only.toLowerCase())
+  const wanted = (x) => (x.from_exam || (x.paper && (only || x.state !== 'new'))) && `${x.course} ${x.source}`.toLowerCase().includes(only.toLowerCase())
   for (const it of items.filter(wanted)) (out[it.course || 'Other'] ||= []).push(it)
   for (const list of Object.values(out)) list.sort((a, b) => (a.state === 'retained') - (b.state === 'retained') || (b.state === 'retry') - (a.state === 'retry'))
   return out
+}
+
+/** Past papers with questions not tried yet: [{ name, course, left }]. */
+export function openPapers(items) {
+  const out = {}
+  for (const x of items.filter((i) => i.paper && i.state === 'new')) {
+    const name = x.source.replace(/, Q[^,]*$/, '')
+    ;(out[`${x.course}/${name}`] ||= { name, course: x.course, left: 0 }).left += 1
+  }
+  return Object.values(out)
 }
 
 /** The first due questions that fit in the minutes (the server sorts them). Always at least one. */

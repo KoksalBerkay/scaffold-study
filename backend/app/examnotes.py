@@ -281,7 +281,8 @@ def save(key: str, lesson: str = "") -> dict | None:
         old, new, did = _write(q, change)
         out = {"status": "saved" if did else "same", "path": q["note"], "where": f"{q['exam']}, Exercise {q['exercise']}", "did": did}
         if did:
-            out["undo"] = {"before": _section(old, q), "after": _section(new, q), "new_exam": f"## {q['exam']}" not in old.split("\n")}
+            out["undo"] = {"before": _section(old, q), "after": _section(new, q), "new_exam": f"## {q['exam']}" not in old.split("\n"),
+                           "tail": old[len(old.rstrip()):]}
         return out
     return _safe(run)
 
@@ -307,10 +308,13 @@ def undo(key: str, saved: dict, only_lesson: bool = False) -> dict:
         if before is not None:
             put = before if now == after else before.rstrip() + now[len(now.rstrip()):]
             return text[:i] + put + text[i + len(now):], None
-        start = text[:i]
-        if record.get("new_exam") and start.endswith(f"## {q['exam']}\n"):
+        start, rest = text[:i], text[i + len(now):].removeprefix("\n")
+        last = not rest.strip() or rest.lstrip().startswith("## ")  # no other question follows in this paper
+        if record.get("new_exam") and last and start.endswith(f"## {q['exam']}\n"):
             start = start[:-len(f"## {q['exam']}\n")]
-        return start + text[i + len(now):].removeprefix("\n"), None
+        if not rest.strip() and "tail" in record:  # it was the end of the note, which had these line breaks
+            return start.rstrip() + record["tail"], None
+        return start + rest, None
 
     def run():
         _, new, _ = _write(q, change)

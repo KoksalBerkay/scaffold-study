@@ -5,7 +5,9 @@ Questions are never copied: a chat's questions stay in its workspace.json and ar
 Everything else is in workspace/practice.json:
   starters  {id: {"attempts", "draft", "skip_until", "status"}}
   custom    [{"id", "skill", "kind", "prompt", "answer", "created", + the same}], optionally with "course", "source", "minutes",
-            "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment"
+            "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment".
+            "paper": true marks a question of a past paper, picked like a mistake. "timed": <minutes> keeps a past paper unseen: its
+            questions ("source": "<paper>, Q<n>") appear only in a timed exam of that paper, and become "paper" when it ends
   quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs.
             "unsure": true marks a guess, or "Not sure" when the choice is empty
   topics    {topic id: when its lesson was read}, see topics.py
@@ -128,12 +130,29 @@ def progress(record: dict, today: dt.date, seen: float | None = None) -> dict:
 def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -> dict:
     kind = q.get("kind") or "apply"
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
-            "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")),
+            "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")), "paper": bool(q.get("paper")),
             "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
             **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
+    elif view["paper"] and view["state"] == "new":
+        view.update(due=False, why="From a past paper. Not tried yet")
     return view
+
+
+def _paper(q: dict) -> str:
+    """The past paper a question is from: "3 May 2026" for the source "3 May 2026, Q4"."""
+    return (q.get("source") or "").rpartition(", Q")[0]
+
+
+def _kept_papers(store: dict) -> list[dict]:
+    """Past papers kept for a timed exam. Their questions show up nowhere else until that exam is over."""
+    out: dict[str, dict] = {}
+    for p in store["custom"]:
+        if p.get("timed") and _paper(p) and p.get("status") != "dismissed":
+            row = out.setdefault(_paper(p), {"name": _paper(p), "course": p.get("course") or "", "minutes": p["timed"], "questions": 0})
+            row["questions"] += 1
+    return list(out.values())
 
 
 def _length(q: dict) -> float:
@@ -174,7 +193,8 @@ def collect(store: dict, chats: list | None = None) -> list[dict]:
         record = store["starters"].get(sid) or {}
         if record.get("status") != "dismissed":
             out.append(_view(f"starter:{sid}", q, record, today, title="Starter challenge"))
-    out += [_view(f"custom:{p['id']}", p, p, today, title="Exam mistake" if p.get("from_exam") else "Your question") for p in store["custom"] if p.get("status") != "dismissed"]
+    out += [_view(f"custom:{p['id']}", p, p, today, title="Exam mistake" if p.get("from_exam") else "Past paper" if p.get("paper") else "Your question")
+            for p in store["custom"] if p.get("status") != "dismissed" and not p.get("timed")]
     return sorted(out, key=lambda v: (not v["due"], v["state"] != "retry", -v["misses"], v["due_on"], v["key"].startswith("starter:")))
 
 
@@ -239,6 +259,10 @@ def _finish(store: dict):
     questions = bank.get("questions", {})
     if bank:
         _use_bank(store, bank)
+    for p in store["custom"]:  # a paper that was kept for this exam is open from now on
+        if p.get("timed") and f"custom:{p['id']}" in e["keys"]:
+            del p["timed"]
+            p["paper"] = True
     for key in e["keys"]:
         if key.startswith("quiz:"):
             q, choice = questions.get(int(key[5:])), e["answers"].get(key)
@@ -268,11 +292,15 @@ def _exam(store: dict) -> dict | None:
                 q = _open(key)[0]
             except HTTPException:
                 continue  # its chat was deleted meanwhile
-            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"))
+            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"), source=q.get("source") or "")
         if e["finished"]:
             item.update(_solution(why, q) if "question" in item else _shown_answer(q))
+            last = (q.get("attempts") or [{}])[-1] if "prompt" in item and item["mark"] else {}
+            if last.get("feedback") and last["ts"] >= e["finished"]:  # the tutor marked it in this review
+                item["marked"] = {**{k: last.get(k) or "" for k in ("result", "verdict", "feedback", "mistake")}, "parts": last.get("parts") or [],
+                                  "note": _shown_note(last.get("note")), **_shown_answer(q)}
         items.append(item)
-    return {**{k: e[k] for k in ("id", "source", "minutes", "started", "ends", "finished")}, "items": items,
+    return {**{k: e[k] for k in ("id", "source", "minutes", "started", "ends", "finished")}, "items": items, "paper": e.get("paper") or "",
             "penalty": e.get("penalty") or 0, "score": _exam_score(e) if e["finished"] else None}
 
 
@@ -292,6 +320,7 @@ async def overview():
     chats = list(_chats())
     today = dt.date.today().isoformat()
     return {"items": collect(store, chats), "exam": _exam(store), "resume": resume_points(chats)[:30],
+            "papers": _kept_papers(store),
             "topics": any((WORKSPACE / "topics").glob("*.json")), "log": store["log"][-20:][::-1], "minutes_today": sum(e["minutes"] for e in store["log"] if e["date"] == today)}
 
 
@@ -372,10 +401,13 @@ RESULTS = {"correct": "independent", "partly": "missed", "wrong": "missed"}
 async def check(body: dict = Body(...)):
     """The Tutor marks an answer the student wrote alone: every part of the question, the first mistake and its type.
     `stuck`: the student gave up, so it is a full explanation and counts as solved with help."""
-    key, stuck, text = body.get("key"), bool(body.get("stuck")), _text(body.get("text"))
-    _refuse_locked(key)
-    q, record, save = _open(key)
+    _refuse_locked(body.get("key"))
     atts = [a for a in body.get("attachments") or [] if isinstance(a, dict) and a.get("id")]
+    return await _tutor_marks(body.get("key"), _text(body.get("text")), atts, bool(body.get("stuck")))
+
+
+async def _tutor_marks(key, text: str, atts: list, stuck: bool = False) -> dict:
+    q, record, save = _open(key)
     extra, photos = chat.expand_attachments(atts)
     if not (text or extra or photos or stuck):
         raise HTTPException(400, "Write an answer first, or press “I'm stuck”.")
@@ -411,6 +443,10 @@ async def correct_mark(body: dict = Body(...)):
     """The student disagrees with the marking: change the result of the last attempt."""
     _refuse_locked(body.get("key"))
     _record(body.get("key"), body.get("result"), "", replace=True)
+    store = load_store()
+    if store["exam"] and body.get("key") in store["exam"]["marks"]:  # the report of the exam counts it the same way
+        store["exam"]["marks"][body["key"]] = body.get("result")
+        save_store(store)
     attempt, save = _last(body.get("key"))
     note = attempt.get("note")
     if body.get("result") == "independent" and note and note["status"] == "saved" and "lesson" in note["did"]:  # there was no mistake to remember
@@ -500,7 +536,7 @@ async def add_custom(body: dict = Body(...)):
 async def start_exam(body: dict = Body(...)):
     minutes = _minutes(body.get("minutes"), 5, 240)
     source = "quiz" if body.get("source") == "quiz" else "practice"
-    penalty = body.get("penalty") or 0
+    penalty, paper = body.get("penalty") or 0, _text(body.get("paper"), 200)
     count = body.get("questions") or int(minutes)  # without a number: about one a minute
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 500:
         raise HTTPException(400, "Choose 1 to 500 questions.")
@@ -513,6 +549,8 @@ async def start_exam(body: dict = Body(...)):
     if source == "quiz":
         numbers = list(bank["questions"]) if bank else []
         keys = [f"quiz:{n}" for n in random.sample(numbers, min(len(numbers), count))]
+    elif paper:
+        keys = [f"custom:{p['id']}" for p in store["custom"] if p.get("timed") and _paper(p) == paper and p.get("status") != "dismissed"]
     else:
         keys, used = [], 0
         for v in collect(store):
@@ -524,7 +562,7 @@ async def start_exam(body: dict = Body(...)):
     now = time.time()
     store["exam"] = {"id": uuid.uuid4().hex[:10], "source": source, "minutes": minutes, "started": now, "ends": now + minutes * 60,
                      "keys": keys, "answers": {}, "marks": {}, "finished": None, "file": bank["path"] if bank else None,
-                     "penalty": penalty if source == "quiz" else 0}
+                     "penalty": penalty if source == "quiz" else 0, **({"paper": paper} if paper else {})}
     save_store(store)
     return _exam(store)
 
@@ -554,16 +592,32 @@ async def finish_exam(body: dict = Body(default={})):
     return _exam(store)
 
 
+_marking: set[str] = set()  # answers of the finished exam the tutor is marking now
+
+
 @router.post("/api/practice/exam/mark")
 async def mark_exam(body: dict = Body(...)):
     key, e = body.get("key"), load_store()["exam"]
     if not e or key not in e["keys"] or _running(e):
         raise HTTPException(409, "Finish the exam before you mark it.")
+    result, answer = body.get("result"), e["answers"].get(key) or ""
     if key not in e["marks"]:
-        _record(key, body.get("result"), e["answers"].get(key))
-        _save_note(key)
+        if body.get("tutor") and answer:
+            if key in _marking:
+                raise HTTPException(409, "The tutor is already marking this answer. Reload in a minute.")
+            _marking.add(key)
+            try:
+                result = (await _tutor_marks(key, answer, []))["result"]
+            finally:
+                _marking.discard(key)
+        else:
+            result = "missed" if body.get("tutor") else result  # nothing to mark in a blank answer
+            _record(key, result, answer)
+            _save_note(key)
     store = load_store()  # _record may have saved the same file
-    store["exam"]["marks"].setdefault(key, body.get("result"))
+    if not store["exam"] or store["exam"]["id"] != e["id"]:  # the exam was closed while the tutor was marking
+        return _exam(store)
+    store["exam"]["marks"].setdefault(key, result)
     save_store(store)
     return _exam(store)
 
@@ -579,7 +633,7 @@ async def close_exam():
         _finish(store)
     marks = [e["marks"].get(k, "blank") for k in e["keys"]]
     entry = _entry("exam", (e["finished"] - e["started"]) / 60, counts={m: marks.count(m) for m in COUNTS},
-                   task="Practice exam" if e["source"] == "practice" else "Quiz exam")
+                   task=f"Timed exam, {e['paper']}" if e.get("paper") else "Practice exam" if e["source"] == "practice" else "Quiz exam")
     if _exam_score(e):
         entry["score"] = _exam_score(e)
     store["log"].append(entry)
@@ -843,6 +897,16 @@ def planner_summary(days: int = 14) -> str:
         if v["state"] != "new":
             row = states.setdefault(v.get("course") or "Other", {})
             row[v["state"]] = row.get(v["state"], 0) + 1
+    if kept := _kept_papers(store):
+        parts.append("Past papers kept unseen for a timed exam in the app (link: #/practice/exam/ and the paper's name, with %20 for spaces):\n" + "\n".join(
+            f"- {_one_line(r['course'], 80)}, {_one_line(r['name'], 80)}: {r['questions']} questions, {r['minutes']:g} min" for r in kept))
+    untried: dict[tuple, int] = {}
+    for p in store["custom"]:
+        if p.get("paper") and not p.get("attempts") and p.get("status") != "dismissed":
+            untried[p.get("course") or "Other", _paper(p)] = untried.get((p.get("course") or "Other", _paper(p)), 0) + 1
+    if untried:
+        parts.append("Past-paper questions not tried yet, extra material (link: #/practice/mistakes/ and the paper's name):\n" + "\n".join(
+            f"- {_one_line(c, 80)}, {_one_line(name, 80)}: {n}" for (c, name), n in untried.items()))
     answered, missed = _quiz_stats(store)
     tried = [f"- {_one_line(c)}: " + ", ".join(f"{n} {s}" for s, n in row.items()) for c, row in states.items()]
     tried += [f"- Multiple-choice quiz: {answered} questions answered, {len(missed)} currently wrong"] if answered else []
