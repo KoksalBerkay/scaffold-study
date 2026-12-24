@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { askAbout, sessionClock, clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
-import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
+import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, openResumes, parseDays, resumeOf, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
 hours_per_day: 2
@@ -219,4 +219,16 @@ test('a session counts quiet work but not a long break', () => {
   c.active(400 * min)
   assert.equal(c.minutes(402 * min), 47)
   assert.equal(sessionClock(0).minutes(0), 0.1)
+})
+
+test('a chat is offered for its own task, also when the plan text changed, and not once it is done', () => {
+  const days = parseDays('### Mon 9 Nov\n- [ ] **Leaves Q1** (~30 min): Read the page first.\n- [x] **Roots Q2** (~30 min): Draw it.\n- [x] Review: chapter 1\n- [ ] Review: chapter 2\n')
+  const [leaves, roots, one, two] = days[0].tasks
+  const resumes = [{ chat: 'a', task: 'Leaves Q1 (~30 min): Name three.' }, { chat: 'b', task: roots.text }, { chat: 'c', task: '' },
+    { chat: 'd', task: 'An old one: x' }, { chat: 'e', task: 'Review: chapter 1' }]
+  assert.equal(resumeOf(leaves, resumes, days).chat, 'a')
+  assert.equal(resumeOf(one, resumes, days).chat, 'e')
+  assert.equal(resumeOf(two, resumes, days), undefined)
+  assert.deepEqual(openResumes(resumes, days).map((r) => r.chat), ['a', 'c', 'd'])
+  assert.deepEqual(openResumes(undefined, days), [])
 })

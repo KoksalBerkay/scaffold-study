@@ -1049,6 +1049,7 @@ async def background(cid: str, user_msg: dict, asst: dict):
     if settings.get("auto_notes") and worth_notes(asst) and auto_notes_here(cid, settings):
         jobs.append(notesagent.after_answer(cid, user_msg, asst))
     _log_mistake(cid, asst)
+    catch_up_later(cid)
     await asyncio.gather(*jobs, return_exceptions=True)
 
 
@@ -1173,6 +1174,39 @@ async def _codex_side(cid: str, meta: dict, after: float) -> list[dict]:
 
 
 _summary_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+CATCH_UP = 120  # seconds without a new answer before the last messages are added to the summary and the workspace
+_resting: dict[str, asyncio.Task] = {}
+
+
+def catch_up_later(cid: str):
+    """The summary is refreshed every few messages, so the end of a chat ("done, it works") would be missing until the
+    next visit. When the chat rests, one pass covers what is left."""
+    async def rest():
+        await asyncio.sleep(CATCH_UP)
+        try:
+            meta = load_meta(cid)
+            n = sum(m.get("role") in ("user", "assistant") for m in load_messages(cid))
+            if read_summary(cid) and n > (meta.get("summary_upto") or 0):
+                await summary_job(cid, force=True)
+        except Exception:
+            pass  # the next answer makes up for it
+        finally:
+            if _resting.get(cid) is asyncio.current_task():
+                _resting.pop(cid, None)
+    if old := _resting.pop(cid, None):
+        old.cancel()
+    _resting[cid] = asyncio.create_task(rest())
+
+
+def catch_up_recent():
+    """At startup: chats of the last two days that ended just before the app was closed."""
+    for d in CHATS.iterdir() if CHATS.exists() else []:
+        meta = read_json(d / "meta.json", {})
+        if (isinstance(meta, dict) and meta.get("kind") != "planner" and (d / "summary.md").exists() and (d / "transcript.jsonl").exists()
+                and time.time() - (d / "transcript.jsonl").stat().st_mtime < 2 * 86400):
+            catch_up_later(d.name)
 
 
 async def summary_job(cid: str, force: bool = False) -> bool:

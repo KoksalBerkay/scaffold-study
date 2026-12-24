@@ -212,11 +212,29 @@ def collect(store: dict, chats: list | None = None) -> list[dict]:
     return sorted(out, key=lambda v: (not v["due"], v["state"] != "retry", -v["misses"], v["due_on"], v["key"].startswith("starter:")))
 
 
-def resume_points(chats: list) -> list[dict]:
-    """Where the student stopped in each chat, newest first."""
+def _plain_task(text: str) -> str:
+    return re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text or "").replace("**", "").strip()
+
+
+def _task_name(text: str) -> str:
+    """The name of a plan task with its minutes, "Leaves Q1 (~30 min)", without the instructions after it: those can
+    change while a chat about it is open. "" for a task without minutes, where the name alone says too little."""
+    name = re.split(r":\s", _plain_task(text))[0].strip()
+    return name if re.search(r"\(.*\d+\s*min", name) else ""
+
+
+def resume_points(chats: list, marks: list[dict] = ()) -> list[dict]:
+    """Where the student stopped in each chat, newest first. A chat whose task was marked done after its last message
+    is finished, also when that day has left the plan."""
+    last, named = {_plain_task(m["task"]): m for m in marks}, {_task_name(m["task"]): m for m in marks}
+
+    def finished(meta: dict, ws: dict) -> bool:
+        task = meta.get("task") or ""
+        m = last.get(_plain_task(task)) or (named.get(_task_name(task)) if _task_name(task) else None)
+        return bool(m) and m["status"] == "done" and (m.get("ts") or 0) >= ws["covers_ts"]
     out = [{"chat": cid, "title": meta.get("title") or "Chat", "course": course, "task": meta.get("task") or "",
             "resume": workspace.value(ws, "resume"), "source": workspace.value(ws, "source"), "updated": ws["updated"]}
-           for cid, meta, course, ws in chats if workspace.value(ws, "resume")]
+           for cid, meta, course, ws in chats if workspace.value(ws, "resume") and not finished(meta, ws)]
     return sorted(out, key=lambda r: -r["updated"])
 
 
@@ -333,7 +351,7 @@ async def overview():
     store = load_store()
     chats = list(_chats())
     today = dt.date.today().isoformat()
-    return {"items": collect(store, chats), "exam": _exam(store), "resume": resume_points(chats)[:30],
+    return {"items": collect(store, chats), "exam": _exam(store), "resume": resume_points(chats, store["marks"])[:30],
             "papers": _kept_papers(store),
             "topics": any((WORKSPACE / "topics").glob("*.json")), "log": store["log"][-20:][::-1], "minutes_today": sum(e["minutes"] for e in store["log"] if e["date"] == today)}
 
@@ -956,7 +974,7 @@ def planner_summary(days: int = 14) -> str:
     from . import topics  # it uses this module
     if known := topics.summary(store):
         parts.append(known)
-    stops = [f"- {_one_line(r['course'] or r['title'], 80)}: {_one_line(r['resume'])}" for r in resume_points(chats)[:6]]
+    stops = [f"- {_one_line(r['course'] or r['title'], 80)}: {_one_line(r['resume'])}" for r in resume_points(chats, store["marks"])[:6]]
     if stops:
         parts.append("Where the student stopped:\n" + "\n".join(stops))
     return "\n\n".join(parts)

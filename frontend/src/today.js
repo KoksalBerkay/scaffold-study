@@ -49,6 +49,29 @@ export function parseDays(src) {
   return days
 }
 
+/** The plan tasks a chat was opened for: the same text, or else the only task with that name, because what follows the
+ *  name can change while a chat about it is open. */
+const taskName = (text) => text.split(/:\s/)[0].trim()
+function tasksOf(chatTask, days) {
+  const text = (chatTask || '').trim()
+  const tasks = text ? days.flatMap((d) => d.tasks) : []
+  const same = tasks.filter((t) => t.text.trim() === text)
+  if (same.length) return same
+  const named = tasks.filter((t) => taskName(t.text) === taskName(text))
+  return named.length === 1 ? named : []
+}
+
+/** Where the student stopped in this task, if a chat was opened for it. */
+export const resumeOf = (t, resumes, days) => (resumes || []).find((r) => tasksOf(r.task, days).some((x) => x.line === t.line))
+
+/** Where the student stopped, without the chats whose task is ticked. */
+export function openResumes(resumes, days) {
+  return (resumes || []).filter((r) => {
+    const tasks = tasksOf(r.task, days)
+    return !tasks.length || tasks.some((t) => !t.done)
+  })
+}
+
 /** The day sizes in minutes: the planned day, and one or two hours more. `budget` is the plan's daily time (0 = unknown). */
 export function daySizes(budget) {
   const base = budget > 0 ? budget : 120

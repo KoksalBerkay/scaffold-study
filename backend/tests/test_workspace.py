@@ -266,5 +266,53 @@ class SummaryPass(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(chat.get_chat(cid)["workspace"])
 
 
+class Resume(unittest.TestCase):
+    def test_a_finished_task_is_not_offered_again(self):
+        from app import practice
+        ws = {**workspace.load("0" * 12), "auto": {"resume": "Draw it"}, "covers_ts": 5.0, "updated": 5.0}
+        chats = [("a", {"task": "Leaves Q1 (~30 min): Read."}, "Botany", ws)]
+        mark = {"task": "[Leaves](file:///x) **Q1** (~30 min): Read.", "status": "done", "ts": 6.0}
+        self.assertEqual(len(practice.resume_points(chats)), 1)
+        self.assertEqual(practice.resume_points(chats, [mark]), [])
+        self.assertEqual(practice.resume_points(chats, [{**mark, "task": "Leaves **Q1** (~30 min): Read page 2."}]), [])
+        review = [("a", {"task": "Review: chapter 2"}, "Botany", ws)]  # another task with the same first word
+        self.assertEqual(len(practice.resume_points(review, [{**mark, "task": "Review: chapter 1"}])), 1)
+        for other in ({**mark, "status": "part"}, {**mark, "ts": 4.0}):  # still open, or worked on again since
+            self.assertEqual(len(practice.resume_points(chats, [mark, other])), 1)
+
+
+class CatchUp(unittest.TestCase):
+    def test_the_end_of_a_chat_is_covered_when_it_rests(self):
+        import asyncio
+        cid = new_chat([("user", "a"), ("assistant", "b"), ("user", "it works"), ("assistant", "Finished.")], summary_upto=2)
+        (chat.chat_dir(cid) / "summary.md").write_text("old")
+        ran = []
+
+        async def job(c, force=False):
+            ran.append((c, force))
+
+        async def go():
+            chat.catch_up_later(cid)
+            chat.catch_up_later(cid)  # a new answer: the first pass is not needed any more
+            await asyncio.sleep(0.05)
+            chat.save_meta({**chat.load_meta(cid), "summary_upto": 4})
+            chat.catch_up_later(cid)
+            await asyncio.sleep(0.05)
+        with mock.patch.object(chat, "CATCH_UP", 0.01), mock.patch.object(chat, "summary_job", job):
+            asyncio.run(go())
+        self.assertEqual(ran, [(cid, True)])
+        self.assertNotIn(cid, chat._resting)
+
+    def test_a_chat_that_ended_just_before_closing_is_caught_up_at_startup(self):
+        cid = new_chat([("user", "it works"), ("assistant", "Finished.")])
+        no_summary = new_chat([("user", "a"), ("assistant", "b")])
+        (chat.chat_dir(cid) / "summary.md").write_text("old")
+        with mock.patch.object(chat, "catch_up_later") as later:
+            chat.catch_up_recent()
+        started = [c.args[0] for c in later.call_args_list]
+        self.assertIn(cid, started)
+        self.assertNotIn(no_summary, started)
+
+
 if __name__ == "__main__":
     unittest.main()

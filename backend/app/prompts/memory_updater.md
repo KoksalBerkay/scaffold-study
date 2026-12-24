@@ -11,6 +11,7 @@ Update the memory only when the student reveals something that should change fut
 - A stated preference: notation, method, language, level of detail, step size, pace.
 - A recurring mistake visible in their attempts. Record it only after it happens twice, or after the student confirms it.
 - A concrete instruction to remember something ("keep that in mind", "remember this", "note that", "next time…") is always a lasting preference: save it.
+A slip they corrected in the same exercise is not a recurring mistake, and neither is copying an example too literally. A rule never contains the names or numbers of one exercise.
 Do not store one-off facts about the current exercise or guesses about the student.
 A request about the current answer only ("keep it short", "just one way", "skip the proof this time") is not a lasting preference, unless the student says it applies from now on ("always", "in general", "from now on", "keep that in mind") or asks for it again in a later exchange.
 

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import traceback
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -17,7 +18,15 @@ from .config import (PROMPT_NAMES, ROOT, WORKSPACE, course_memory_path, default_
                      prompt_path, save_settings, write_atomic)
 from .files import note_target, notes_tree
 
-app = FastAPI(title="Scaffold")
+
+@asynccontextmanager
+async def _started(_app):
+    from . import chat
+    chat.catch_up_recent()
+    yield
+
+
+app = FastAPI(title="Scaffold", lifespan=_started)
 # only requests addressed to this computer: a web page that rebinds its own domain to 127.0.0.1 is refused
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 

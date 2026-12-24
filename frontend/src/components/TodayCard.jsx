@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Check, X, Clock, Send, Coffee, MessageSquare, PenLine, Play, Target, Undo2, Zap } from 'lucide-react'
-import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, iso, nice, parseDays, savedMark, stillOpen } from '../today'
+import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, iso, nice, openResumes, parseDays, resumeOf, savedMark, stillOpen } from '../today'
 import { api } from '../api'
 import LogTime from './StudyLog'
 import Markdown from './Markdown'
@@ -102,6 +102,7 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
   const size = (sizes.find((s) => s.value === chosen) || sizes[0]).value
   const pickSize = (v) => { setChosen(v); try { localStorage.setItem(SIZE_KEY, JSON.stringify({ date: todayIso, minutes: v })) } catch (e) { /* private mode */ } }
   const recorded = practice?.minutes_today || 0
+  const resumes = openResumes(practice?.resume, days)
   const markOf = (t) => savedMark(t, marks, todayIso)
   const closed = (t) => ['done', 'skip'].includes(markOf(t)?.status)
   const skipped = tasks.filter((t) => markOf(t)?.status === 'skip')
@@ -131,7 +132,7 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
     ? <MarkedRow key={key(t)} t={t} m={markOf(t)} busy={busy} onUndo={() => undo(t)} />
     : <TaskRow key={key(t)} t={t} m={markOf(t)} state={state[key(t)]} setState={(v) => setStateMap((x) => ({ ...x, [key(t)]: typeof v === 'function' ? v(x[key(t)]) : v }))}
         busy={busy} onSave={(s) => change('mark', [body(t, s)], () => clear(t))} onUndo={() => undo(t)} onStudy={onStudy} onSolo={onSolo}
-        resume={practice?.resume?.find((r) => r.task && r.task.trim() === t.text.trim())} />
+        resume={resumeOf(t, practice?.resume, days)} />
   )
 
   return (
@@ -184,12 +185,12 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
         <LogTime tasks={all} minutesToday={recorded} onLogged={onLogged} />
         {due > 0 && <a className="btn small" href="#/practice"><Target size={13} /> Practise 5 min ({due} due)</a>}
       </div>
-      {practice?.resume?.length > 0 && (
+      {resumes.length > 0 && (
         <details className="today-later">
           <summary className="muted small">Pick up where you stopped</summary>
-          {practice.resume.map((r) => (
+          {resumes.map((r) => (
             <a key={r.chat} className="resume-row" href={`#/chat/${r.chat}`}>
-              <b>{r.course || r.title}</b><span>{r.resume}</span>
+              <b>{r.course || r.title}</b><Markdown source={r.resume} className="inline-md" />
             </a>
           ))}
         </details>

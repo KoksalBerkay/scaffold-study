@@ -107,7 +107,8 @@ Related practice: [[<Exercise note>#<Exercise heading>|<label>]]
 - Split long solutions into numbered sub-steps (##### 1. ..., ##### 2. ...).
 - Use callouts sparingly: at most one or two per section.
 - No filler ("Let's dive in", "In conclusion"), no emojis except 📷, and no mention of the chat, the tutor or the reviewer.
-- The Final Answer is what the student would write in the exam: complete sentences, no teaching scaffolding, readable without the Solution.
+- The Final Answer is what the student would write in the exam: complete sentences, no teaching scaffolding, readable without the Solution. When the question asks for code (a program, a script, a query), the Final Answer is the complete finished code in a fenced block, in the student's own version if the tutor confirmed it.
+- When the student finishes the exercise, turn the Solution into its final form in the same update: the finished code instead of the skeleton (once, as the Final Answer), no TODO, no "In progress" line, no "next" instruction, and nothing that only described the way there. What stays is the idea, the steps, the student's mistakes and the answer.
 
 {{math_rules}}
 
