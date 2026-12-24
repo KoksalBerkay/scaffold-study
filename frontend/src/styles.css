@@ -1117,6 +1117,9 @@ a.btn { text-decoration: none; }
 .note-update .link { display: inline-flex; align-items: center; gap: 4px; }
 .note-update.failed { background: var(--bad-soft); }
 .note-update.failed > svg { color: var(--bad); }
+.practice-lesson { border: 1px solid var(--border); border-radius: 10px; padding: 11px 16px; scroll-margin-top: 12px; }
+.practice-lesson-head { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; }
+.practice-lesson .topic-lesson { margin: 12px 0 16px; }
 .practice-earlier { padding: 4px 4px 14px; }
 .practice-earlier .ws-answer:first-child { border-top: 0; }
 .practice-mine { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }

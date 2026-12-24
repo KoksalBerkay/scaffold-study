@@ -8,6 +8,7 @@ Everything else is in workspace/practice.json:
             "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment".
             "options": ["…", …] makes it multiple choice (an empty text is a bare letter, when the question already shows the
             letters), "multi": true when several can be right.
+            "lesson": "<path of a note>" is a refresher of the topic, offered above the question.
             "paper": true marks a question of a past paper, picked like a mistake. "timed": <minutes> keeps a past paper unseen: its
             questions ("source": "<paper>, Q<n>") appear only in a timed exam of that paper, and become "paper" when it ends
   quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs.
@@ -26,6 +27,7 @@ import asyncio
 import datetime as dt
 import json
 import random
+import re
 import time
 import uuid
 
@@ -34,6 +36,7 @@ from fastapi import Body, HTTPException
 from . import chat, examnotes, llm, quiz, workspace
 from .chat import broadcast, router
 from .config import WORKSPACE, load_settings, read_json, render_prompt, save_settings, write_atomic
+from .files import note_target
 from .practice_bank import STARTERS
 
 MARKS = ("independent", "guided", "missed")
@@ -134,7 +137,7 @@ def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
             "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")), "paper": bool(q.get("paper")),
             "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
-            **_choices(q), **progress(record, today, seen), **where}
+            "lesson": _lesson_title(q), **_choices(q), **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
     elif view["paper"] and view["state"] == "new":
@@ -155,6 +158,11 @@ def _kept_papers(store: dict) -> list[dict]:
             row = out.setdefault(_paper(p), {"name": _paper(p), "course": p.get("course") or "", "minutes": p["timed"], "questions": 0})
             row["questions"] += 1
     return list(out.values())
+
+
+def _lesson_title(q: dict) -> str:
+    """"Leaves" for the note "Botany/Topics/03 Leaves.md"."""
+    return re.sub(r"^\d+[ .-]+|\.md$", "", (q.get("lesson") or "").rpartition("/")[2])
 
 
 def _choices(q: dict) -> dict:
@@ -479,6 +487,20 @@ async def feedback(key: str):
     return [{"ts": a["ts"], "result": LEGACY.get(a["result"], a["result"]), "text": a.get("text") or "", "note": _shown_note(a.get("note")),
              **{k: a.get(k) or d for k, d in (("verdict", ""), ("parts", []), ("feedback", ""), ("mistake", ""))}}
             for a in reversed(record.get("attempts") or []) if a.get("feedback")]
+
+
+@router.get("/api/practice/lesson")
+async def lesson(key: str):
+    """The refresher of the question's topic, read from the student's notes each time, so their own changes show up."""
+    _refuse_locked(key)
+    q = _open(key)[0]
+    if not q.get("lesson"):
+        raise HTTPException(404, "There is no lesson for this question.")
+    try:
+        text = await asyncio.to_thread(note_target(q["lesson"]).read_text, encoding="utf-8")
+    except (OSError, ValueError):
+        raise HTTPException(404, f"The lesson “{q['lesson']}” could not be read from your notes folder.")
+    return {"title": _lesson_title(q), "path": q["lesson"], "text": re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip()}
 
 
 @router.post("/api/practice/note")

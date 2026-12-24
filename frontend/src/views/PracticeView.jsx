@@ -6,7 +6,7 @@ import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { ChoiceButtons, Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
 import { Report, post, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, askAbout, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
 import Topics from './TopicsView'
 
@@ -105,7 +105,26 @@ function Marked({ marked, setMarked, itemKey, busy, run }) {
   )
 }
 
-function DueSession({ items, onEnd }) {
+/** The topic of the question from the student's notes. Open until they can solve it alone, and one click away after that. */
+function Refresher({ item, onStart }) {
+  const [open, setOpen] = useState(!['independent', 'retained'].includes(item.state) && !item.again)
+  const [lesson, setLesson] = useState(null)
+  const [error, setError] = useState('')
+  const top = useRef(null)
+  useEffect(() => { if (open && !lesson) api(`/api/practice/lesson?key=${encodeURIComponent(item.key)}`).then((l) => { setLesson(l); setError('') }).catch((e) => setError(e.message)) }, [open, lesson, item.key])
+  const close = () => { setOpen(false); onStart(); requestAnimationFrame(() => top.current?.scrollIntoView({ block: 'start' })) }
+  return (
+    <div className="practice-lesson" ref={top}>
+      <button className="link practice-lesson-head" aria-expanded={open} onClick={() => setOpen(!open)}><BookOpen size={15} /> <span className="grow">Refresh the topic first: <b>{item.lesson}</b></span> <span className="muted small">{open ? 'Hide' : 'Show'}</span></button>
+      {open && (error ? <div className="callout">{error}</div> : !lesson ? <p className="muted small">Loading…</p> : <>
+        <Markdown source={lesson.text.replace(/^##(?=\s)/gm, '###')} className="topic-lesson" />
+        <div className="row"><button className="btn primary" onClick={close}>I'm ready for the question <ArrowRight size={15} /></button><span className="muted small">You can open this again at any time.</span></div>
+      </>)}
+    </div>
+  )
+}
+
+function DueSession({ items, onEnd, onAsk }) {
   const toast = useToast()
   const [busy, run] = useRun()
   const session = useSession('practice', items.length === 1 ? items[0].source || items[0].skill : 'Mixed practice')
@@ -147,6 +166,13 @@ function DueSession({ items, onEnd }) {
   })
   const skip = () => run(async () => { await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
+  // the question, the attempt and the marking go into a new chat. The result is saved already, and the session is counted
+  const ask = () => run(async () => {
+    session.count(marked.result)
+    await session.save()
+    const picture = (url, k) => ({ id: url.split('/').pop(), name: `question ${k + 1}.png`, kind: 'image', url })
+    await onAsk(askAbout(item, text, marked), { title: item.skill }, [...item.images.map(picture), ...atts])
+  })
   const closed = !!marked || !!answer
   const { choice, work } = splitChoice(text, item.options)
   const end = () => run(async () => { if (marked) session.count(marked.result); onEnd(await session.save(), missed.current) })
@@ -159,6 +185,7 @@ function DueSession({ items, onEnd }) {
       </div>
       <Head item={item} />
       <div className="practice-why small">{item.why}{item.chat && <> · <a href={`#/chat/${item.chat}`}>{item.title}</a></>}{item.source && <> · {item.source}</>}</div>
+      {item.lesson && <Refresher key={i} item={item} onStart={() => !closed && setStarted(Date.now())} />}
       <Markdown source={item.prompt} />
       <Images urls={item.images} label="Question" />
       {item.options && <ChoiceButtons item={item} text={text} setText={setText} disabled={busy || closed} />}
@@ -166,7 +193,8 @@ function DueSession({ items, onEnd }) {
         placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
       {marked ? <>
         <Marked marked={marked} setMarked={setMarked} itemKey={item.key} busy={busy} run={run} />
-        <div><button className="btn primary" autoFocus disabled={busy} onClick={() => run(() => next(marked.result))}>{i + 1 < queue.length ? 'Next question' : 'Finish'} <ArrowRight size={15} /></button></div>
+        <div className="row"><button className="btn primary" autoFocus disabled={busy} onClick={() => run(() => next(marked.result))}>{i + 1 < queue.length ? 'Next question' : 'Finish'} <ArrowRight size={15} /></button>
+          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
       </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : (
         <div className="row">
           <button className="btn primary" onClick={() => check(false)} disabled={busy || empty}>{marking === 'check' ? <Loader2 size={15} className="spin" /> : <Send size={15} />} {marking === 'check' ? 'The tutor is marking' : 'Hand in'}</button>
@@ -182,10 +210,10 @@ function DueSession({ items, onEnd }) {
 
 /* ================= Mistakes from graded exams ================= */
 /** `only`: the paper or course a plan task names. */
-function Mistakes({ data, reload, only }) {
+function Mistakes({ data, reload, only, onAsk }) {
   const [running, setRunning] = useState(null)
   const [report, setReport] = useState(null)
-  if (running) return <DueSession items={running} onEnd={(entry, missed) => { setRunning(null); setReport(entry && { entry, missed }); reload() }} />
+  if (running) return <DueSession items={running} onAsk={onAsk} onEnd={(entry, missed) => { setRunning(null); setReport(entry && { entry, missed }); reload() }} />
   if (report) return <Report {...report} onClose={() => { setReport(null); reload() }} />
   const courses = Object.entries(mistakesByCourse(data.items, only))
   const papers = only ? [] : openPapers(data.items)
@@ -223,7 +251,7 @@ function Due({ data, reload, onAsk }) {
   const [report, setReport] = useState(null)
   const picked = pickSession(data.items, minutes)
   const end = (entry, missed) => { setRunning(null); setReport(entry && { entry, missed }); reload() }
-  if (running) return <DueSession items={running} onEnd={end} />
+  if (running) return <DueSession items={running} onEnd={end} onAsk={onAsk} />
   if (report) return <Report {...report} onClose={() => { setReport(null); reload() }} />
   const due = data.items.filter((x) => x.due)
   const waiting = data.items.filter((x) => x.from_exam && x.state === 'new').length
@@ -511,7 +539,7 @@ export default function PracticeView({ tab: arg, onAsk }) {
       {error && <div className="callout">{error} <button className="link" onClick={load}>Try again</button></div>}
       {!data ? !error && <p className="muted">Loading…</p> : <>
         {current === 'due' && <Due data={data} reload={load} onAsk={onAsk} />}
-        {current === 'mistakes' && <Mistakes key={rest} only={rest} data={data} reload={load} />}
+        {current === 'mistakes' && <Mistakes key={rest} only={rest} data={data} reload={load} onAsk={onAsk} />}
         {current === 'topics' && <Topics key={rest} topic={rest} onAsk={onAsk} />}
         {current === 'quiz' && <Quiz onAsk={onAsk} from={questionNumber(rest)} />}
         {current === 'exam' && <Exam key={rest} source={rest} data={data} reload={load} />}

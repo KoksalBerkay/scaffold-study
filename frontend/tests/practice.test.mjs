@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
+import { askAbout, clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -199,4 +199,12 @@ test('a choice and its working are one text and come apart again', () => {
   assert.equal(withChoice('', ['A'], options), 'My choice: A. $\\frac{1}{2}$')
   assert.equal(withChoice('', ['C'], options), 'My choice: C')
   assert.deepEqual(splitChoice('My choice: A', undefined), { choice: [], work: 'My choice: A' })
+})
+
+test('asking about a marked question brings the question, the options, the try and the explanation', () => {
+  const item = { skill: 'Leaf count', prompt: 'How many?', source: 'Paper 1, Q2', options: ['two', 'three'] }
+  const said = askAbout(item, 'My choice: A. two', { feedback: 'Count again.' })
+  for (const part of ['Paper 1, Q2', 'How many?', 'B. three', 'My choice: A. two', 'Count again.']) assert.ok(said.includes(part), part)
+  assert.ok(askAbout({ ...item, options: ['', ''] }, ' ', { feedback: 'x' }).includes('did not know how to start'))
+  assert.ok(!askAbout({ ...item, options: ['', ''] }, '', { feedback: 'x' }).includes('A. '))
 })

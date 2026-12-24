@@ -289,6 +289,24 @@ class Marking(Fresh):
         self.assertEqual((view()["state"], view()["due"]), ("retry", False))  # a long question comes back tomorrow
         self.assertGreater(view()["due_on"], dt.date.today().isoformat())
 
+    async def test_a_lesson_comes_from_the_notes(self):
+        note = config.notes_dir() / "Botany" / "03 Leaves.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text("---\ntags:\n  - x\n---\n\nA leaf is flat.\n")
+        key = (await practice.add_custom({"prompt": "Q?", "answer": "A"}))["key"]
+        with self.assertRaises(HTTPException):
+            await practice.lesson(key)
+        store = practice.load_store()
+        store["custom"][-1]["lesson"] = "Botany/03 Leaves.md"
+        practice.save_store(store)
+        self.assertEqual(next(i for i in practice.collect(store) if i["key"] == key)["lesson"], "Leaves")
+        self.assertEqual((await practice.lesson(key))["text"], "A leaf is flat.")
+        for bad in ("Botany/gone.md", "../../outside.md"):
+            store["custom"][-1]["lesson"] = bad
+            practice.save_store(store)
+            with self.assertRaises(HTTPException):
+                await practice.lesson(key)
+
     async def test_question_images(self):
         with self.assertRaises(HTTPException):
             await practice.add_custom({"prompt": "Q?", "attachments": [{"id": "0" * 16}]})

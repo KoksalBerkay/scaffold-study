@@ -106,6 +106,17 @@ export function tutorQuestion(q, choice, answer) {
   ].join('\n\n')
 }
 
+/** The message that opens a chat about a practice question the tutor just marked. */
+export function askAbout(item, answer, marked) {
+  return [
+    `I have a question about this exercise${item.source ? ` (${item.source})` : ''}: ${item.skill}`, item.prompt,
+    item.options?.some(Boolean) && item.options.map((o, i) => `- ${CHOICES[i]}. ${o}`).join('\n'),
+    answer.trim() ? `My answer:\n\n${answer.trim()}` : 'I did not know how to start.',
+    `You explained:\n\n${marked.feedback}`,
+    'I still do not fully understand it. Ask me first which step is unclear, then explain that step from the beginning.',
+  ].filter(Boolean).join('\n\n')
+}
+
 export function clock(seconds) {
   const s = Math.max(0, Math.ceil(seconds))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
