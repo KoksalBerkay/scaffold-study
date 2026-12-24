@@ -20,6 +20,18 @@ class Continuation(unittest.TestCase):
             self.assertFalse(fastpath.is_continuation(t), t)
 
 
+class ExamRules(unittest.TestCase):
+    def test_the_tutor_gets_what_the_plan_knows_about_the_exams(self):
+        text = "# Context\n\n## Results\n\nx\n\n## Exam rules\n\n| Botany | Leaf chart is given |\n\n## Labs\n\ny\n"
+        self.assertEqual(chat._exam_rules(text), "| Botany | Leaf chart is given |")
+        self.assertEqual(chat._exam_rules("## Results\n\nexam rules unknown\n"), "")
+        with mock.patch.object(chat, "plan_file", lambda name: config.WORKSPACE / f"{name}.md"):
+            config.WORKSPACE.mkdir(parents=True, exist_ok=True)
+            (config.WORKSPACE / "Context.md").write_text(text)
+            self.assertIn("Leaf chart is given", chat.build_context(chat.load_meta(new_chat()), "hi")[0])
+            (config.WORKSPACE / "Context.md").unlink()
+
+
 class Substance(unittest.TestCase):
     known = "\n".join(m["content"] for m in PRIOR)
 

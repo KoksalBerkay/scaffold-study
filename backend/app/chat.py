@@ -515,6 +515,12 @@ def _rel(root: Path | None, link: str) -> str | None:
         return None
 
 
+def _exam_rules(text: str) -> str:
+    """The sections of the plan's Context page about the rules of the exams: what is allowed, given and scored."""
+    found = re.findall(r"^#{2,4} [^\n]*\bexam (?:rules?|formats?)\b[^\n]*\n(.*?)(?=^#{1,4} |\Z)", text, re.I | re.M | re.S)
+    return "\n\n".join(s.strip() for s in found)[:4000]
+
+
 def build_context(meta: dict, user_text: str) -> tuple[str, str, list[str], list[str]]:
     """Returns (context for the tutor, material excerpt for the reviewer, what was found, for the activity log)."""
     root = materials_dir()
@@ -572,6 +578,10 @@ def build_context(meta: dict, user_text: str) -> tuple[str, str, list[str], list
     if qp.exists():
         parts.append("## The student's Quick Plan (this week)\n" + qp.read_text()[:3500])
         found.append("Read your Quick Plan")
+
+    ctx = plan_file("Context")
+    if ctx.exists() and (rules := _exam_rules(ctx.read_text())):
+        parts.append("## Exam rules, from the student's plan\n" + rules)
 
     parts.append("## Materials folder\n" + _materials_listing(root))
 

@@ -1,5 +1,5 @@
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
-import { tagify } from '../tags'
+import { preprocess, tagify } from '../tags'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
@@ -67,19 +67,6 @@ export function Properties({ props }) {
       ))}
     </div>
   )
-}
-
-/** Obsidian-flavoured preprocessing that keeps line numbers stable. */
-function preprocess(src) {
-  return src
-    .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `$$${m}$$`)
-    .replace(/\\\((.+?)\\\)/g, (_, m) => `$${m}$`)
-    .replace(/\[\[([^\]|#]*)(#\^?[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (_, page, anchor, label) => {
-      const text = label || page || (anchor || '').replace(/^#\^?/, '')
-      return `[${text}](wiki:${encodeURIComponent((page || '') + (anchor || ''))})`
-    })
-    .replace(/[ \t]\^[\w-]+$/gm, '')
-    .replace(/^> \[!(\w+)\][-+]?[ \t]*(.*)$/gm, (_, kind, title) => `> **${title || kind[0].toUpperCase() + kind.slice(1)}**`)
 }
 
 /** Our own link kinds pass; everything else goes through react-markdown's filter (no javascript: or data: URLs from model output or notes). */
