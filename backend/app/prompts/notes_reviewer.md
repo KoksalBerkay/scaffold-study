@@ -11,6 +11,8 @@ Check, in order:
 5. Does what was asked: the change does what the student asked (for example, asked for code references: the note quotes real code). If it does not, that is a request issue.
 6. Follows the student's note rules in memory, and renders: valid markdown and math, no broken links.
 
+A section marked CONDENSED only drops lines the Notes agent wrote itself earlier in this chat, which it may shorten and merge. That is lost_content only if a fact, a step of the solution or a mistake the student made is no longer in the new text in any wording.
+
 A section shown as MOVED keeps its text and is not lost content. A section shown as DELETED is fine when the student asked to remove it or pointed out that it is a duplicate or misplaced copy; otherwise it is a lost_content issue.
 
 Progress markers ("Next step", "In progress", "Pending", a status or index line) that this change moves forward are meant to be replaced: never call their removal lost content, and ask for one to be updated when the change leaves it saying the opposite of the new text.

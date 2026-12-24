@@ -258,6 +258,77 @@ def _find_section(text: str, ref: str) -> tuple[int, int] | None:
     return found[0] if len(found) == 1 else None
 
 
+def _ref(line: str) -> list[str]:
+    """"### Exercise 7 > #### Solution" as its heading lines."""
+    return [w.strip() for w in re.split(r"\s+>\s+(?=#)", line.strip())]
+
+
+def _spans(text: str, want: list[str]) -> list[tuple[int, int, list[int]]]:
+    """Every section with this heading line under these parents (some may be left out): start, end and the lines of
+    the headings above it."""
+    lines, stack, out = text.split("\n"), [], []
+    for i in _heading_positions(lines):
+        level = _heading_level(lines[i])
+        stack = [j for j in stack if _heading_level(lines[j]) < level]
+        above = iter(lines[j].strip() for j in stack)
+        if lines[i].strip() == want[-1] and all(w in above for w in want[:-1]):
+            out.append((i, _section_end(lines, i, level), list(stack)))
+        stack.append(i)
+    return out
+
+
+def _place(text: str, part: str, after: str = "") -> tuple[str, str] | None:
+    """Makes a section edit unambiguous: (section, after) for apply_section. Many exercises have a "#### Solution", so an
+    edit of one of them becomes an edit of the closest section above it whose heading is unique, with only that
+    Solution changed. None when it is not clear which section is meant."""
+    head, _, body = part.partition("\n")
+    want = _ref(head)
+    part = want[-1] + ("\n" + body if body else "")
+    lines = text.split("\n")
+    heads = [lines[i].strip() for i in _heading_positions(lines)]
+
+    def within(above: list[int], a: int, b: int) -> tuple[str, str] | None:
+        """`part` in place of lines a to b, as an edit of the closest unique section around them."""
+        top = next((i for i in reversed(above) if heads.count(lines[i].strip()) == 1), None)
+        if top is None:
+            return None
+        end = _section_end(lines, top, _heading_level(lines[top]))
+        whole = "\n".join(lines[top:a]).rstrip("\n") + "\n\n" + part.strip("\n") + "\n\n" + "\n".join(lines[b:end]).strip("\n")
+        return whole.rstrip("\n"), ""
+
+    spans = _spans(text, want)
+    if len(spans) > 1:  # the one that already holds most of these lines
+        new = {_norm(l) for l in _content_lines(part)}
+        score = [len(new & {_norm(l) for l in _content_lines("\n".join(lines[a:b]))}) for a, b, _ in spans]
+        if not max(score) or score.count(max(score)) > 1:
+            return None
+        spans = [spans[score.index(max(score))]]
+    if spans:
+        a, b, above = spans[0]
+        return (part, after) if heads.count(want[-1]) == 1 else within(above, a, b)
+    if after:
+        anchors = _spans(text, _ref(after))
+        if len(anchors) > 1:
+            return None
+        if anchors:
+            a, b, above = anchors[0]
+            return (part, lines[a].strip()) if heads.count(lines[a].strip()) == 1 else within(above, b, b)
+    if len(want) > 1:  # a new section of the section named before it
+        parents = _spans(text, want[:-1])
+        if len(parents) != 1:
+            return None
+        a, b, above = parents[0]
+        return within(above + [a], b, b)
+    return part, after
+
+
+def _unclear(out: str, folder: str) -> list[tuple[str, str]]:
+    """(note, heading) of the section edits that could mean more than one section."""
+    bad: list[tuple[str, str]] = []
+    plan_changes(out, folder, unclear=bad)
+    return bad
+
+
 def delete_section(text: str, ref: str) -> str | None:
     span = _find_section(text, ref)
     if span is None:
@@ -294,7 +365,7 @@ def _section_mode(path: str) -> tuple[str, bool]:
     return _section_opts(path)[:2]
 
 
-def plan_changes(out: str, folder: str, restructure: bool = False) -> tuple[list[dict], list[str], str]:
+def plan_changes(out: str, folder: str, restructure: bool = False, unclear: list | None = None) -> tuple[list[dict], list[str], str]:
     """Turn the agent's reply into concrete file changes (not yet written). MOVE and DELETE are applied only with
     `restructure`, which is on when the message comes from the student (feedback or /notes), never for a lesson."""
     pending: dict[str, dict] = {}
@@ -372,11 +443,19 @@ def plan_changes(out: str, folder: str, restructure: bool = False) -> tuple[list
         note_target(rel)
         first = current(rel)
         existing = {_heading_text(h) for h, _ in _sections(first)}
-        for n, part in enumerate(_split_siblings(normalize_math(EXCERPT_RE.sub("", content)))):
+        first_line, _, rest = normalize_math(EXCERPT_RE.sub("", content)).strip("\n").partition("\n")
+        named = _ref(first_line)
+        for n, part in enumerate(_split_siblings(named[-1] + "\n" + rest)):
             # a block edits the section it names; another section of the note pasted after it is left where it is
             if n and _heading_text(part.split("\n", 1)[0]) in existing:
                 continue
             before = current(rel)
+            placed = _place(before, " > ".join(named[:-1] + [part]) if not n else part, after)
+            if placed is None:
+                if unclear is not None:
+                    unclear.append((rel, first_line.strip()))
+                continue
+            part, after = placed
             new, old, action = apply_section(before, part, after)
             head = (old or part.strip()).split("\n", 1)[0].strip()  # the note's own heading line when it differs in level
             after = head  # a further new section from the same block follows this one
@@ -633,9 +712,10 @@ def _reads_block(reads: list[str]) -> str:
 
 
 async def _review(course: str, lesson: str, changes: list[dict], request: str = "", reads: list[str] | None = None,
-                  before: dict | None = None, source: str = "") -> dict:
+                  before: dict | None = None, source: str = "", own: dict[str, set[str]] | None = None) -> dict:
     parts = []
     for c in changes:
+        condensed = {id(s) for s, _ in _lost(c)} - {id(s) for s, _ in _lost(c, own=own)}
         if c["new"] is None:
             parts.append(f"FILE notes/{c['path']} is removed because it was renamed (its content moved to the new name).")
             continue
@@ -652,6 +732,8 @@ async def _review(course: str, lesson: str, changes: list[dict], request: str = 
             for s in c["sections"]:
                 new_sec = c["new"]
                 mark = " · marked REPLACE: the agent says the student asked to remove or rewrite lines" if s.get("replace") else ""
+                if id(s) in condensed:
+                    mark += " · CONDENSED: the removed lines were written by the Notes agent earlier in this same chat"
                 parts.append(f"FILE notes/{c['path']} · section “{s['heading']}” ({s['action']}{mark})\nOLD:\n{s['old'] or '(new section)'}\n"
                              f"NEW FILE CONTENT AROUND IT:\n{_around(new_sec, s['heading'])}")
         else:
@@ -717,9 +799,37 @@ def _is_stale_status(line: str) -> bool:
     return bool(_STALE_RE.search(line.strip()))
 
 
-def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]]:
+def _own_lines(cid: str) -> dict[str, set[str]]:
+    """The lines the Notes agent itself added to each note from this chat. It may condense them while the chat goes on;
+    a line the student changed is no longer the same line, so it stays protected."""
+    own: dict[str, set[str]] = {}
+    for card in load_cards(cid):
+        for path, lines in (card.get("wrote") or {}).items():
+            own.setdefault(path, set()).update(lines)
+    return own
+
+
+def _own_headings(own: dict[str, set[str]]) -> str:
+    """Tells the agent which sections hold only its own text from this chat."""
+    out = []
+    for path, lines in own.items():
+        try:
+            text = note_target(path).read_text()
+        except (ValueError, OSError):
+            continue
+        secs = _sections(text)
+        names = [h.strip() for h, _ in secs]
+        heads = [h.strip() if names.count(h.strip()) == 1 else f"{h.strip()} (in {_parents(text, sec)})" for h, sec in secs
+                 if (body := _content_lines(sec)) and all(_norm(l) in lines or _heading_level(l) for l in body)]
+        if heads:
+            out.append(f"notes/{path}: " + " · ".join(heads[:20]))
+    return ("\n\nSECTIONS THAT HOLD ONLY YOUR OWN TEXT FROM THIS CHAT (you may condense, merge or replace their lines):\n"
+            + "\n".join(out)) if out else ""
+
+
+def _lost(c: dict, include_replace: bool = False, own: dict[str, set[str]] | None = None) -> list[tuple[dict, list[str]]]:
     """Sections of a change whose existing lines are missing from the new file: [(section entry, lost lines)].
-    A section the agent marked REPLACE is skipped unless include_replace."""
+    A section the agent marked REPLACE is skipped unless include_replace, and so are its `own` lines."""
     if c.get("new") is None or not c.get("sections"):
         return []
     # compare with the sections this edit wrote, not the whole note: a line that also appears in another part of
@@ -732,7 +842,8 @@ def _lost(c: dict, include_replace: bool = False) -> list[tuple[dict, list[str]]
         if sec.get("replace") and not include_replace:
             continue
         body = [l for l in _content_lines(sec.get("old") or "") if not _is_stale_status(l)]
-        gone = [l for l in body if _norm(l) not in have and _norm(normalize_math(l)) not in have]
+        mine = (own or {}).get(c["path"], ())
+        gone = [l for l in body if _norm(l) not in have and _norm(normalize_math(l)) not in have and _norm(l) not in mine]
         if len(gone) >= LOST_MIN:
             out.append((sec, gone))
     return out
@@ -750,12 +861,12 @@ def _section_in(text: str, head_line: str) -> str | None:
     return next((sec for h, sec in _sections(text) if h.strip() == head_line.strip()), None)
 
 
-def _keep_lost_lines(changes: list[dict], include_replace: bool = False) -> int:
+def _keep_lost_lines(changes: list[dict], include_replace: bool = False, own: dict[str, set[str]] | None = None) -> int:
     """Last guard before writing: a section edit never silently deletes existing lines. Each such section is
     saved as its old text plus what the edit added. Returns how many lines were kept."""
     kept = 0
     for c in changes:
-        for sec, gone in _lost(c, include_replace):
+        for sec, gone in _lost(c, include_replace, own):
             head = sec["old"].split("\n", 1)[0]
             new_sec = _section_in(c["new"], head)
             if new_sec is None:
@@ -936,8 +1047,20 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
     except Exception:
         source = ""
     out, reads = await _agent_turn(course, folder, message, images, context_files, project, before_text)
+    unclear = _unclear(out, folder)
+    if unclear:
+        card.update(status="fixing")
+        _save_card(cid, card)
+        out, more = await _agent_turn(
+            course, folder, "NOT SAVED: these headings appear more than once in the note, so it is not clear which section "
+            "you mean: " + "; ".join(f"notes/{p}: {h}" for p, h in unclear)
+            + ". Name the section with its parents on the first line, as in `### Exercise 7 (5 pts) > #### Solution`, "
+            "and output all your edits again. Do not repeat a RULE.",
+            [], sorted({p for p, _ in unclear}), project, _redo_extra(out, request, "Keep its content:", before_text))
+        reads += more
     changes, rules, summary = plan_changes(out, folder, restructure)
     src = out  # the reply `changes` was planned from
+    own = _own_lines(cid)
     replace_ok = True  # REPLACE edits may delete lines, unless the reviewer flagged lost content
     shrunk = _shrunk(changes)
     if shrunk:
@@ -955,7 +1078,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
         src = out
         rules, summary = rules + rules2, summary2 or summary
         changes = [c for c in changes if c not in _shrunk(changes)]  # still shrinking: drop it rather than lose text
-    lossy = [(c, sec, gone) for c in changes for sec, gone in _lost(c)]
+    lossy = [(c, sec, gone) for c in changes for sec, gone in _lost(c, own=own)]
     if lossy:
         # a section edit that deletes existing lines without saying so (REPLACE) is sent back once with those lines
         card.update(status="fixing")
@@ -972,7 +1095,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
     if changes and settings.get("review_notes", True):
         card.update(status="reviewing")
         _save_card(cid, card)
-        verdict = await _review(course, lesson, changes, request, reads, before, source)
+        verdict = await _review(course, lesson, changes, request, reads, before, source, own)
         issues = [i for i in verdict.get("issues") or [] if isinstance(i, dict)]
         card["review"] = {"verdict": verdict.get("verdict"), "issues": issues}
         if verdict.get("verdict") == "revise" and issues:
@@ -1018,7 +1141,7 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             fresh = [c for c in _replan(src, folder, restructure) if c["path"] not in done and c["path"] not in conflict] + redo
         changes = fresh
     # last guard: existing lines are never deleted silently (a REPLACE the reviewer still calls lost content neither)
-    kept = _keep_lost_lines(changes, include_replace=not replace_ok)
+    kept = _keep_lost_lines(changes, include_replace=not replace_ok, own=own if replace_ok else None)
     if kept:
         summary = f"{summary or 'Updated notes'} (kept {kept} existing line(s) the edit would have deleted)"
     undo = card.get("undo") or {}
@@ -1032,6 +1155,10 @@ async def _process(cid: str, card: dict, course: str, folder: str, message: str,
             except (ValueError, OSError):
                 pass
             continue
+        had = {_norm(l) for l in (c["old"] or "").split("\n")}
+        added = {_norm(l) for l in normalize_math(c["new"]).split("\n")} - had
+        wrote = card.setdefault("wrote", {})
+        wrote[c["path"]] = sorted(set(wrote.get(c["path"], [])) | added)
         write_note(c["path"], c["new"])
         whole = f"{c['path']}#"
         if c.get("ops") or whole in undo:
@@ -1080,7 +1207,8 @@ async def after_answer(cid: str, user_msg: dict, asst: dict):
                        + (f" (started from the plan task: {meta['task']})" if meta.get("task") else "")
                        + f"\n\nSTUDENT: {(user_msg.get('model_content') or user_msg.get('content') or '')[:8000]}"
                        + f"\n\nTUTOR (reviewed answer the student saw): {asst['content']}"
-                       + (f"\n\nWHAT THIS CHAT COVERED BEFORE (summary): {summary[:4000]}" if summary else ""))
+                       + (f"\n\nWHAT THIS CHAT COVERED BEFORE (summary): {summary[:4000]}" if summary else "")
+                       + _own_headings(_own_lines(cid)))
             lesson = f"STUDENT: {user_msg.get('content', '')[:6000]}\n\nTUTOR: {asst['content']}"
             request = ("Record in the notes what this lesson taught (if it is worth noting). The student's message was: "
                        + (user_msg.get("content") or "")[:2000])
