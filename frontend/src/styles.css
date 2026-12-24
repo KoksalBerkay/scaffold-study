@@ -1238,3 +1238,17 @@ a.btn { text-decoration: none; }
   .drill-step { flex-wrap: wrap; } .drill-step-body { order: 3; flex-basis: 100%; } .drill-step > .icon-btn { margin-left: auto; }
 }
 @media (max-width: 1240px) { .drill-task { grid-template-columns: minmax(0, 1fr); } }
+/* SQL drills: the question and the query stay in sight while the tables scroll. With little room only the query does. */
+.pins { align-items: stretch; }
+.pins .drill-pin { position: sticky; top: 0; z-index: 2; margin: -20px -20px 0; padding: 20px 20px 12px; border-radius: var(--radius); background: var(--panel); }
+.pins .drill-sql { max-height: 45vh; }
+@media (max-width: 1240px), (max-height: 620px) {
+  .pins .drill-pin { display: contents; }
+  .pins .drill-editor { position: sticky; top: 0; z-index: 2; padding: 10px 0; background: var(--panel); }
+  .pins .drill-sql { max-height: 36vh; }
+}
+@media (max-width: 1240px) {
+  .pins { display: flex; flex-direction: column; gap: 14px; }
+  .pins > .card { display: contents; }
+  .pins .drill-editor { background: var(--bg); }
+}

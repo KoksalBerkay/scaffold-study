@@ -183,18 +183,23 @@ function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
   const written = algebra ? value.map((s, i) => `T${i + 1} = ${describe(s)}`).join('\n') : value
   const ask = () => onAsk(`I am stuck on this Databases drill (${algebra ? 'relational algebra' : 'SQL'}).\n\n${task.text}\n\nTables: ${task.tables.map((t) => `${t.name}(${t.columns.join(', ')})`).join('; ')}\n\nMy answer so far:\n\n\`\`\`${algebra ? '' : 'sql'}\n${written || '(nothing yet)'}\n\`\`\`${result && !result.ok ? `\n\nThe check says: ${result.error || result.message}` : ''}\n\nDon't show me the solution. Help me find the next step.`, { title: `${algebra ? 'Algebra' : 'SQL'}: ${task.skill}` })
   return (
-    <div className="drill-task">
+    <div className={`drill-task ${algebra ? '' : 'pins'}`}>
       <div className="card stack">
-        <p className="quiz-text">{task.text}</p>
-        <div className="muted small">Columns: {task.columns}</div>
-        {algebra
-          ? <Steps steps={value} tables={task.tables.map((t) => t.name)} results={result?.steps} onChange={change} />
-          : <textarea className="drill-sql" rows={9} value={value} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label="Your query" placeholder={'SELECT …\nFROM …'}
-              onChange={(e) => change(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); check() } }} />}
-        <div className="row wrap">
-          <button className="btn primary" disabled={busy || !value.length} onClick={check}><Play size={14} /> Check</button>
-          <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>
-          {!solution && <button className="btn ghost" disabled={busy} onClick={show}>Show the solution</button>}
+        {/* an SQL query stays in sight while the tables scroll: typing would scroll the page back to a box out of sight */}
+        <div className="drill-pin stack">
+          <p className="quiz-text">{task.text}</p>
+          <div className="muted small">Columns: {task.columns}</div>
+          <div className="drill-editor stack">
+            {algebra
+              ? <Steps steps={value} tables={task.tables.map((t) => t.name)} results={result?.steps} onChange={change} />
+              : <textarea className="drill-sql" rows={9} value={value} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label="Your query" placeholder={'SELECT …\nFROM …'}
+                  onChange={(e) => change(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); check() } }} />}
+            <div className="row wrap">
+              <button className="btn primary" disabled={busy || !value.length} onClick={check}><Play size={14} /> Check</button>
+              <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>
+              {!solution && <button className="btn ghost" disabled={busy} onClick={show}>Show the solution</button>}
+            </div>
+          </div>
         </div>
         {result && <Result r={result} onNext={onNext} />}
         {solution && (
