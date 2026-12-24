@@ -86,6 +86,39 @@ class Marks(unittest.TestCase):
         self.mark("done", raw, "Glazes Warm colours", 8, minutes=20)
         self.assertEqual(self.minutes(), [14, 5, 6])
 
+    def test_done_offers_the_measured_minutes_of_its_questions(self):
+        self.assertEqual(planmarks.questions("Paper 1 Q4–6, Q9 and 11"), {4, 5, 6, 9, 11})
+        self.assertEqual((planmarks.questions("Q2, 20 min"), planmarks.questions("3 May 2020")), ({2}, set()))
+        paper = "- [ ] [Botany, 3 May 2020](#/practice/mistakes/3%20May%202020) "
+        first, second = paper + "**Q1 and Q2** (~60 min): Try.", paper + "**Q3** (~30 min): Try."
+        whole = "- [ ] [Botany](#/practice/exam/4%20May%202020) **all of it** (~60 min): Timed."
+        drill = "- [ ] [Drill](#/drills/leaf) **one** (~30 min): Try."
+        planner.plan_file("Quick Plan").write_text("\n".join([QUICK + first, second, whole, drill, drill.replace("one", "two")]) + "\n")
+        log = lambda task, minutes, **b: asyncio.run(practice.add_log({"kind": "practice", "task": task, "minutes": minutes, **b}))  # noqa: E731
+        log("3 May 2020, Q1", 15.2)  # also without a link: the question names the paper
+        log("3 May 2020, Q2", 8.1, link="#/practice/mistakes/3%20May%202020")
+        log("3 May 2020, Q3", 6.7, link="#/practice/mistakes/3%20May%202020")
+        log("9 May 2020, Q1", 40)
+        log("Leaf drill", 12, link="#/drills/leaf")
+        store = practice.load_store()
+        now = dt.datetime.now().timestamp()
+        store["exam"] = {"id": "e1", "paper": "4 May 2020", "source": "paper", "keys": [], "marks": {}, "started": now - 3000, "finished": now}
+        practice.save_store(store)
+        ask = lambda raw, head: asyncio.run(planmarks.recorded({"text": raw, "head": head}))  # noqa: E731
+        self.assertEqual(ask(first, "Botany, 3 May 2020 Q1 and Q2"), {"minutes": 23.3, "sessions": [{"task": "3 May 2020, Q1", "minutes": 15.2}, {"task": "3 May 2020, Q2", "minutes": 8.1}]})
+        self.assertEqual(ask(second, "Botany, 3 May 2020 Q3")["minutes"], 6.7)
+        self.assertEqual(ask(whole, "Botany all of it")["minutes"], 50)
+        before = self.minutes()
+        self.mark("done", first, "Botany, 3 May 2020 Q1 and Q2", 8, minutes=23)
+        self.assertEqual(self.minutes(), before)  # rounding is no extra work
+        self.mark("done", second, "Botany, 3 May 2020 Q3", 9, minutes=4)
+        self.assertEqual(self.minutes(), [*before, -2.7])  # the student's lower number wins
+        self.assertIn("corrected the measured time", practice.planner_summary())
+        self.unmark(second, 9)
+        self.assertEqual(self.minutes(), before)
+        self.mark("part", drill, "Drill one", 11, minutes=12)
+        self.assertEqual(ask(drill.replace("one", "two"), "Drill two")["minutes"], 0)  # not offered for a second task
+
     def test_not_today_changes_no_file(self):
         self.mark("skip", minutes=20)
         self.assertEqual((self.files(), self.minutes()), ((QUICK, STUDY), []))

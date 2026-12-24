@@ -1,7 +1,8 @@
 """Marking a plan task Done, Did part or Not today, and undoing it. Everything is saved at once and no model runs.
 
 A mark is {"id", "ts", "date", "status": done | part | skip, "task": the task's text in the Quick Plan, "head", "minutes",
-"stop", "log": id of the time it recorded, "line": what it wrote in the plan's Done list} in "marks" of practice.json.
+"stop", "log": id of the time it recorded, "line": what it wrote in the plan's Done list,
+"sessions": ids of the measured sessions it covers} in "marks" of practice.json.
 The Planner reads the marks with the recorded time (practice.planner_summary)."""
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import datetime as dt
 import re
 import time
 import uuid
+from urllib.parse import unquote
 
 from fastapi import Body, HTTPException
 
@@ -108,11 +110,40 @@ def recent(store: dict | None = None, days: int = 14) -> list[dict]:
     return [m for m in store["marks"] if m["date"] >= since]
 
 
-def _recorded(store: dict, head: str, today: str, text: str) -> float:
-    """Minutes already recorded today for this task (Solo, Log minutes, an earlier mark, or a session its link opens), so
-    they never count twice."""
-    return sum(e["minutes"] for e in store["log"] if e["date"] == today and
-               (e["task"] == head if e["kind"] == "study" else bool(e.get("link")) and f"]({e['link']})" in text))
+def questions(head: str) -> set[int]:
+    """The question numbers a task names: {4, 5, 6, 9} for "Paper 1 Q4–6 and Q9". Empty: the whole paper."""
+    found = set()
+    for part in re.findall(r"\bQ ?\d+(?:\s*(?:, and|,|and|&|[–-])\s*Q? ?\d+\b(?! ?min))*", head):
+        for a, b in re.findall(r"(\d+)(?:\s*[–-]\s*Q? ?(\d+))?", part):
+            found |= set(range(int(a), int(b or a) + 1)) if int(b or a) - int(a) < 100 else {int(a)}
+    return found
+
+
+def _belongs(e: dict, head: str, links: set[str]) -> bool:
+    """Whether a recorded session was work on this task: typed for it, a past-paper question it names, or opened from its link."""
+    if e["kind"] == "study":
+        return e["task"] == head
+    paper, _, n = e["task"].rpartition(", Q")
+    if n.isdigit() and f"#/practice/mistakes/{paper}" in links:
+        return int(n) in (questions(head) or {int(n)})
+    return unquote(e.get("link") or "") in links
+
+
+def _sessions(store: dict, head: str, today: str, text: str) -> list[dict]:
+    """Today's recorded sessions of this task. One that another task was already marked with is not offered twice."""
+    links = {unquote(x) for x in re.findall(r"\]\((#/[^)]+)\)", text)}
+    task = planner.task_text(text)
+    taken = {i for m in store["marks"] if m["date"] == today and m["task"] != task for i in m.get("sessions") or []}
+    return [e for e in [*store["log"], *practice.finished_exam(store)] if e["date"] == today and e["id"] not in taken and _belongs(e, head, links)]
+
+
+@router.post("/api/planner/recorded")
+async def recorded(body: dict = Body(...)):
+    """What the app measured today for a task, to fill in the minutes when it is marked."""
+    head = practice._text(body.get("head"), 300)
+    found = _sessions(practice.load_store(), head, dt.date.today().isoformat(), str(body.get("text") or ""))
+    return {"minutes": round(sum(e["minutes"] for e in found), 1),
+            "sessions": [{"task": "" if e["kind"] == "study" else e["task"], "minutes": e["minutes"]} for e in found]}
 
 
 @router.post("/api/planner/mark")
@@ -133,9 +164,11 @@ async def mark(body: dict = Body(...)):
         _toggle(body.get("line") or 0, True, text)
         item = head + (f" ({minutes:g} min)" if minutes else "")
         m["line"] = item if _write_done(lambda t: add_done(t, _day_name(today), item)) else None
-    more = (minutes or 0) - round(_recorded(store, head, m["date"], text), 1)
-    if more > 0:
-        entry = practice._entry("study", more, head)
+    found = _sessions(store, head, m["date"], text)
+    m["sessions"] = [e["id"] for e in found] if status != "skip" else []
+    more = round((minutes or 0) - sum(e["minutes"] for e in found), 1)
+    if minutes and (abs(more) >= 1 or not found):  # less is rounding. The student's number wins, also when it is lower
+        entry = {**practice._entry("study", 1, head), "minutes": more}
         store["log"].append(entry)
         m["log"] = entry["id"]
     oldest = (today - dt.timedelta(days=KEEP_DAYS)).isoformat()

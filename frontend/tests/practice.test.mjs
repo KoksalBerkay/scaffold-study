@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { askAbout, clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
+import { askAbout, sessionClock, clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -207,4 +207,16 @@ test('asking about a marked question brings the question, the options, the try a
   for (const part of ['Paper 1, Q2', 'How many?', 'B. three', 'My choice: A. two', 'Count again.']) assert.ok(said.includes(part), part)
   assert.ok(askAbout({ ...item, options: ['', ''] }, ' ', { feedback: 'x' }).includes('did not know how to start'))
   assert.ok(!askAbout({ ...item, options: ['', ''] }, '', { feedback: 'x' }).includes('A. '))
+})
+
+test('a session counts quiet work but not a long break', () => {
+  const min = 60000, c = sessionClock(0, 5)
+  c.active(10 * min)
+  assert.equal(c.minutes(30 * min), 35) // 20 quiet minutes on paper
+  assert.equal(c.away(30 * min), false)
+  assert.equal(c.minutes(400 * min), 45) // asleep: half an hour of it at most
+  assert.equal(c.away(400 * min), true)
+  c.active(400 * min)
+  assert.equal(c.minutes(402 * min), 47)
+  assert.equal(sessionClock(0).minutes(0), 0.1)
 })

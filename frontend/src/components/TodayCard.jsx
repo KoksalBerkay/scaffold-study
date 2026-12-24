@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Check, X, Clock, Send, Coffee, MessageSquare, PenLine, Play, Target, Undo2, Zap } from 'lucide-react'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, iso, nice, parseDays, savedMark, stillOpen } from '../today'
+import { api } from '../api'
 import LogTime from './StudyLog'
 import Markdown from './Markdown'
 import { Segmented } from './ui'
@@ -19,10 +20,16 @@ function MarkedRow({ t, m, onUndo, busy }) {
 }
 
 /** An open task. Done and Did part ask for the minutes and are kept by Save; Not today is kept at once. `m` is an earlier
- *  "Did part", `recorded` the minutes already recorded today. */
-function TaskRow({ t, m, recorded, state, setState, onSave, onUndo, busy, onStudy, onSolo, resume }) {
+ *  "Did part". The minutes the app measured today are filled in, and the student can change them. */
+function TaskRow({ t, m, state, setState, onSave, onUndo, busy, onStudy, onSolo, resume }) {
   const s = state || {}
-  const toggle = (status) => setState(s.status === status ? {} : { minutes: recorded || '', ...s, status })
+  const toggle = (status) => {
+    if (s.status) return setState(s.status === status ? {} : { ...s, status })
+    setState({ status, loading: true })
+    api('/api/planner/recorded', { method: 'POST', body: { text: t.raw, head: t.head } }).catch(() => ({ sessions: [], failed: true })) // then it is typed
+      .then((r) => setState((x) => (x?.loading ? { ...x, loading: false, recorded: r, minutes: x.minutes ?? (Math.round(r.minutes) || '') } : x)))
+  }
+  const measured = s.recorded?.sessions || []
   const save = (e) => { e.preventDefault(); if (!busy) onSave(s) }
   const solo = onSolo && <button key="solo" className={aloneFirst(t) ? 'lead' : ''} onClick={() => onSolo(t)} title="Question, timer and answer box. Help stays closed until you hand it in."><PenLine size={13} /> Solo</button>
   const tutor = onStudy && <button key="tutor" className={aloneFirst(t) ? '' : 'lead'} onClick={() => onStudy(t.raw, t.slice)}><Play size={13} /> With the tutor</button>
@@ -55,13 +62,15 @@ function TaskRow({ t, m, recorded, state, setState, onSave, onUndo, busy, onStud
       </div>
       {(s.status === 'done' || s.status === 'part') && (
         <form className="today-time" onSubmit={save}>
-          <span className="muted small">{recorded ? 'In total today' : 'Took about'}</span>
+          <span className="muted small">{measured.length ? 'In total today' : 'Took about'}</span>
           {[30, 45, 60, 90, 120].map((m) => (
             <button key={m} type="button" className={`chip ${Number(s.minutes) === m ? 'sel' : ''}`} onClick={() => setState({ ...s, minutes: m })}>{m} min</button>
           ))}
-          <input type="number" min="1" max="720" step="any" placeholder="min" aria-label="Minutes" value={s.minutes || ''} onChange={(e) => setState({ ...s, minutes: e.target.value })} />
+          <input type="number" min="1" max="720" step="any" placeholder="min" aria-label="Minutes" value={s.minutes ?? ''} onChange={(e) => setState({ ...s, minutes: e.target.value })} />
           {s.status === 'part' && <input className="grow" placeholder="Where did you stop? e.g. “query done, HAVING open”" aria-label="Where did you stop?" value={s.stop || ''} onChange={(e) => setState({ ...s, stop: e.target.value })} />}
-          <button className="btn small primary" disabled={busy}><Check size={13} /> {s.status === 'done' ? 'Save as done' : 'Save'}</button>
+          <button className="btn small primary" disabled={busy || s.loading}><Check size={13} /> {s.status === 'done' ? 'Save as done' : 'Save'}</button>
+          {(measured.length > 0 || s.recorded?.failed) && <span className="muted small today-measured">{s.recorded.failed ? 'Your measured minutes could not be loaded. Type them in.'
+            : `Measured today: ${measured.map((x) => `${x.task || 'entered earlier'} ${Math.round(x.minutes) || '<1'} min`).join(' · ')}. Change the total if it is wrong.`}</span>}
         </form>
       )}
     </div>
@@ -115,13 +124,12 @@ export default function TodayCard({ quickPlan, budget, practice, marks, onMark, 
   const body = (t, s) => ({ line: t.line, text: t.raw, head: t.head, status: s.status, minutes: Number(s.minutes) || null, stop: s.stop || '' })
   const clear = (t) => setStateMap((x) => ({ ...x, [key(t)]: {} }))
   const undo = (t) => change('unmark', [{ line: t.line, text: t.raw }], () => clear(t))
-  const recordedFor = (t) => Math.round((practice?.log || []).filter((e) => e.date === todayIso && (e.kind === 'study' ? e.task === t.head : e.link && e.link === appLink(t))).reduce((sum, e) => sum + e.minutes, 0))
   const due = practice?.items?.filter((i) => i.due).length || 0
 
   const send = () => { onSend(checkInMessage(today ? today.label : nice(new Date()), saved, note)); setNote('') }
   const row = (t) => (closed(t)
     ? <MarkedRow key={key(t)} t={t} m={markOf(t)} busy={busy} onUndo={() => undo(t)} />
-    : <TaskRow key={key(t)} t={t} m={markOf(t)} recorded={recordedFor(t)} state={state[key(t)]} setState={(v) => setStateMap((x) => ({ ...x, [key(t)]: v }))}
+    : <TaskRow key={key(t)} t={t} m={markOf(t)} state={state[key(t)]} setState={(v) => setStateMap((x) => ({ ...x, [key(t)]: typeof v === 'function' ? v(x[key(t)]) : v }))}
         busy={busy} onSave={(s) => change('mark', [body(t, s)], () => clear(t))} onUndo={() => undo(t)} onStudy={onStudy} onSolo={onSolo}
         resume={practice?.resume?.find((r) => r.task && r.task.trim() === t.text.trim())} />
   )

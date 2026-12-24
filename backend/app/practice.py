@@ -652,6 +652,19 @@ async def mark_exam(body: dict = Body(...)):
     return _exam(store)
 
 
+def _exam_entry(e: dict) -> dict:
+    marks = [e["marks"].get(k, "blank") for k in e["keys"]]
+    entry = _entry("exam", (e["finished"] - e["started"]) / 60, counts={m: marks.count(m) for m in COUNTS},
+                   task=f"Timed exam, {e['paper']}" if e.get("paper") else "Practice exam" if e["source"] == "practice" else "Quiz exam")
+    return {**entry, "id": e["id"], "link": "#/practice/exam/" + (e.get("paper") or e["source"])}
+
+
+def finished_exam(store: dict) -> list[dict]:
+    """The exam that is over but still open on the screen: its time counts already."""
+    e = store["exam"]
+    return [{**_exam_entry(e), "date": dt.date.fromtimestamp(e["finished"]).isoformat()}] if e and e["finished"] else []
+
+
 @router.post("/api/practice/exam/close")
 async def close_exam():
     """Put the finished exam in the log and make room for the next one."""
@@ -661,9 +674,7 @@ async def close_exam():
         raise HTTPException(409, "Finish the exam first.")
     if not e["finished"]:
         _finish(store)
-    marks = [e["marks"].get(k, "blank") for k in e["keys"]]
-    entry = _entry("exam", (e["finished"] - e["started"]) / 60, counts={m: marks.count(m) for m in COUNTS},
-                   task=f"Timed exam, {e['paper']}" if e.get("paper") else "Practice exam" if e["source"] == "practice" else "Quiz exam")
+    entry = _exam_entry(e)
     if _exam_score(e):
         entry["score"] = _exam_score(e)
     store["log"].append(entry)
@@ -904,7 +915,7 @@ def planner_summary(days: int = 14) -> str:
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     lines = []
     for e in [e for e in store["log"] if e["date"] >= since][-25:]:
-        bits = [e["date"], e["kind"] + (f" ({e['stage']})" if e.get("stage") else ""), _one_line(e["task"]) or "no task named", f"{e['minutes']:g} min"]
+        bits = [e["date"], e["kind"] + (f" ({e['stage']})" if e.get("stage") else ""), _one_line(e["task"]) or "no task named", f"{e['minutes']:g} min" + (" (the student corrected the measured time)" if e["minutes"] < 0 else "")]
         bits += [", ".join(f"{n} {k}" for k, n in e["counts"].items())] if e["counts"] else []
         bits += [f"score {e['score']['points']:g} of {e['score']['of']}"] if e.get("score") else []
         bits += [f"mistake type: {e['mistake']}"] if e.get("mistake") else []

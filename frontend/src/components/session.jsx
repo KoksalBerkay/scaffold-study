@@ -4,7 +4,7 @@ import { api, setBusy } from '../api'
 import Markdown from './Markdown'
 import { Enjoyment } from './StudyLog'
 import { useToast } from './ui'
-import { COUNT_LABEL } from '../practice'
+import { COUNT_LABEL, sessionClock } from '../practice'
 
 export const post = (path, body = {}) => api(path, { method: 'POST', body })
 
@@ -19,26 +19,48 @@ export function useRun() {
   return [busy, run]
 }
 
-/** Measures a session and logs it once: when it ends, or when the page is left in the middle.
- *  `link`: the plan link it belongs to. `before`: the counts, minutes and log entry of a session that goes on;
+/** Measures a session and keeps it in the log as one entry: from the first result or the first minute on, then every minute,
+ *  and when it ends or the page is left. So closing the app in the middle loses no more than a minute.
+ *  `link`: the plan link it belongs to, by default the page it runs on. `before`: the counts, minutes and log entry of a session that goes on;
  *  `onLeave(minutes)` runs when the page is left, and `onEntry(id)` when the session is in the log. */
-export function useSession(kind, task, { link, before, onLeave, onEntry } = {}) {
-  const s = useRef(null)
-  s.current ||= { started: Date.now() - (before?.minutes || 0) * 60000, counts: { ...before?.counts }, entry: null }
-  const minutes = () => Math.min(720, Math.max(0.1, (Date.now() - s.current.started) / 60000))
-  const save = async () => {
-    const { counts, entry } = s.current
-    if (entry || !Object.keys(counts).length) return entry
-    const body = { counts, minutes: minutes() }
+export function useSession(kind, task, { link = window.location.hash, before, onLeave, onEntry } = {}) {
+  const ref = useRef(null)
+  const s = ref.current ||= { clock: sessionClock(Date.now(), before?.minutes), counts: { ...before?.counts }, entry: before?.entry || null, sending: Promise.resolve(), over: false }
+  const minutes = () => s.clock.minutes(Date.now())
+  // one request after the other, so a session can never be added twice
+  const sync = () => (s.sending = s.sending.catch(() => {}).then(async () => {
+    if (!s.entry && !Object.keys(s.counts).length && minutes() < 1) return null // only looked in
+    const body = { counts: s.counts, minutes: minutes() }
     const add = () => post('/api/practice/log', { kind, task, link, ...body })
-    s.current.entry = before?.entry ? api(`/api/practice/log/${before.entry}`, { method: 'PATCH', body }).catch((e) => { if (e.status === 404) return add(); throw e }) : add()
-    try { const e = await s.current.entry; onEntry?.(e.id); return e } catch (e) { s.current.entry = null; throw e }
+    const e = await (s.entry ? api(`/api/practice/log/${s.entry}`, { method: 'PATCH', body }).catch((err) => { if (err.status === 404) return add(); throw err }) : add())
+    s.entry = e.id
+    onEntry?.(e.id)
+    return e
+  }))
+  const save = async () => {
+    s.over = true
+    try { return await sync() } catch (e) { s.over = false; throw e }
+  }
+  /** `instead`: the result it replaces, when the student changed the marking. */
+  const count = (r, instead) => {
+    if (instead && !(s.counts[instead] -= 1)) delete s.counts[instead]
+    s.counts[r] = (s.counts[r] || 0) + 1
+    if (!s.over) sync().catch(() => {}) // the next one brings it
   }
   useEffect(() => {
     setBusy(true) // no automatic reload in the middle of a session
-    return () => { setBusy(false); if (!s.current.entry) onLeave?.(minutes()); save().catch(() => {}) }
+    const active = () => s.clock.active(Date.now())
+    const signs = ['pointerdown', 'pointermove', 'keydown', 'wheel']
+    signs.forEach((n) => window.addEventListener(n, active, { passive: true }))
+    const timer = setInterval(() => { if (!s.over && !s.clock.away(Date.now())) sync().catch(() => {}) }, 60000)
+    return () => {
+      setBusy(false)
+      clearInterval(timer)
+      signs.forEach((n) => window.removeEventListener(n, active))
+      if (!s.over) { onLeave?.(minutes()); sync().catch(() => {}) }
+    }
   }, []) // eslint-disable-line
-  return { save, minutes, counts: () => s.current.counts, count: (r) => { s.current.counts[r] = (s.current.counts[r] || 0) + 1 } }
+  return { save, minutes, count, counts: () => s.counts }
 }
 
 export function Report({ entry, missed = [], children, onClose }) {

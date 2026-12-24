@@ -148,34 +148,33 @@ function DueSession({ items, onEnd, onAsk }) {
     onEnd(await session.save(), missed.current)
   }
   const next = async (result) => {
-    session.count(result)
     const again = result === 'missed' && !item.again
     if (again) missed.current.push(item.skill)
     await advance(again && item.minutes < LONG ? [...queue, { ...item, again: true, draft: '', state: 'retry', why: 'Missed a moment ago: one more try' }] : queue)
   }
   const check = (stuck) => {
     setMarking(stuck ? 'stuck' : 'check')
-    run(async () => { setMarked(await post('/api/practice/check', { key: item.key, text, stuck, attachments: atts })); return true })
+    run(async () => { const m = await post('/api/practice/check', { key: item.key, text, stuck, attachments: atts }); session.count(m.result); setMarked(m); return true })
       .then((ok) => { setMarking(''); if (!ok) setFailed(true) })
   }
   const reveal = () => run(async () => setAnswer(await post('/api/practice/reveal', { key: item.key, text })))
   const markSelf = (result) => run(async () => {
     const { note } = await post('/api/practice/result', { key: item.key, result, text })
     if (note) toast(note.status === 'error' ? { kind: 'error', text: `Not saved to your notes. ${note.message}`, timeout: 12000 } : { kind: 'success', text: noteText(note) })
+    session.count(result)
     await next(result)
   })
   const skip = () => run(async () => { await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
-  // the question, the attempt and the marking go into a new chat. The result is saved already, and the session is counted
+  // the question, the attempt and the marking go into a new chat. The result is saved already
   const ask = () => run(async () => {
-    session.count(marked.result)
     await session.save()
     const picture = (url, k) => ({ id: url.split('/').pop(), name: `question ${k + 1}.png`, kind: 'image', url })
     await onAsk(askAbout(item, text, marked), { title: item.skill }, [...item.images.map(picture), ...atts])
   })
   const closed = !!marked || !!answer
   const { choice, work } = splitChoice(text, item.options)
-  const end = () => run(async () => { if (marked) session.count(marked.result); onEnd(await session.save(), missed.current) })
+  const end = () => run(async () => { onEnd(await session.save(), missed.current) })
 
   return (
     <div className="card stack practice-card">
@@ -192,7 +191,7 @@ function DueSession({ items, onEnd, onAsk }) {
       <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => setText(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
         placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
       {marked ? <>
-        <Marked marked={marked} setMarked={setMarked} itemKey={item.key} busy={busy} run={run} />
+        <Marked marked={marked} setMarked={(m) => { if (m.result !== marked.result) session.count(m.result, marked.result); setMarked(m) }} itemKey={item.key} busy={busy} run={run} />
         <div className="row"><button className="btn primary" autoFocus disabled={busy} onClick={() => run(() => next(marked.result))}>{i + 1 < queue.length ? 'Next question' : 'Finish'} <ArrowRight size={15} /></button>
           {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
       </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : (

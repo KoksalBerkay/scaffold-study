@@ -106,6 +106,19 @@ export function tutorQuestion(q, choice, answer) {
   ].join('\n\n')
 }
 
+const AWAY = 30 * 60000
+/** Measures a session. Half an hour without a sign of the student can be work on paper; what is longer was a break, or the
+ *  computer slept, and does not count. `before`: minutes from earlier. */
+export function sessionClock(now, before = 0) {
+  let started = now - (before || 0) * 60000, last = now
+  const gap = (t) => Math.max(0, t - last - AWAY)
+  return {
+    active: (t) => { started += gap(t); last = t },
+    away: (t) => gap(t) > 0,
+    minutes: (t) => Math.min(720, Math.max(0.1, (t - started - gap(t)) / 60000)),
+  }
+}
+
 /** The message that opens a chat about a practice question the tutor just marked. */
 export function askAbout(item, answer, marked) {
   return [

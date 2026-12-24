@@ -740,6 +740,7 @@ input[type='range'] { padding: 0; accent-color: var(--accent); background: none;
 .today-actions button.on.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .today-time { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
 .today-time input { width: 80px; padding: 4px 8px; }
+.today-measured { flex-basis: 100%; }
 .chip.sel { border-style: solid; border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
 .today-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .today-foot input { min-width: 240px; }
