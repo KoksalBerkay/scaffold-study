@@ -72,6 +72,21 @@ export function quizRound(bank, { from = 1, size = 10, mistakes = false }) {
 }
 
 export const LETTERS = 'ABCDE'
+export const CHOICES = 'ABCDEFGH' // the letters of a multiple-choice practice question
+
+/** The answer to a multiple-choice practice question is one text: "My choice: B. <the option>", an empty line, and the working. */
+export function withChoice(work, choice, options) {
+  if (!choice.length) return work
+  const line = `My choice: ${choice.join(', ')}`
+  const texts = choice.map((l) => options[CHOICES.indexOf(l)]).filter(Boolean)
+  return `${line}${texts.length ? `. ${texts.join('; ')}` : ''}${work ? `\n\n${work}` : ''}`
+}
+
+/** The way back: { choice: ['B'], work }. Text that does not start with a choice is all working. */
+export function splitChoice(text, options) {
+  const m = options && /^My choice: ([A-H](?:, [A-H])*)(?:\. [^\n]*)?(?:\n\n([\s\S]*))?$/.exec(text || '')
+  return m ? { choice: m[1].split(', '), work: m[2] || '' } : { choice: [], work: text || '' }
+}
 
 /** The option a key press picks ("c" or "3" → "C"), or null when the question has no such option. */
 export function letterForKey(key, count) {

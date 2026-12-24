@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, topicStatus, tutorQuestion } from '../src/practice.js'
+import { clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
 import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, parseDays, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
@@ -190,4 +190,13 @@ test('a note update says what was added', () => {
   assert.equal(noteText({ status: 'saved', did: ['lesson'] }), 'Added a line about your mistake to your notes.')
   assert.match(noteText({ status: 'same', did: [] }), /Nothing new/)
   assert.match(noteText({ status: 'undone', did: ['lesson'] }), /back as it was/)
+})
+
+test('a choice and its working are one text and come apart again', () => {
+  const options = ['$\\frac{1}{2}$', 'none. Really', '', 'x; y']
+  for (const [choice, work] of [[['A'], ''], [['B'], 'because\n\n1 + 1 '], [['C'], '\nlate'], [['A', 'D'], 'two'], [[], 'only working']])
+    assert.deepEqual(splitChoice(withChoice(work, choice, options), options), { choice, work })
+  assert.equal(withChoice('', ['A'], options), 'My choice: A. $\\frac{1}{2}$')
+  assert.equal(withChoice('', ['C'], options), 'My choice: C')
+  assert.deepEqual(splitChoice('My choice: A', undefined), { choice: [], work: 'My choice: A' })
 })

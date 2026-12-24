@@ -260,6 +260,17 @@ class Marking(Fresh):
         with self.assertRaises(HTTPException):
             await self.check({"result": "wrong"}, text=" ")
 
+    async def test_options_reach_the_window_and_the_tutor(self):
+        key = (await practice.add_custom({"prompt": "Which leaf?", "answer": "round"}))["key"]
+        store = practice.load_store()
+        store["custom"][-1]["options"] = ["round", "square"]
+        practice.save_store(store)
+        items = {i["key"]: i for i in (await practice.overview())["items"]}
+        self.assertEqual((items[key]["options"], items[key]["multi"]), (["round", "square"], False))
+        self.assertNotIn("options", items["starter:sample-one"])
+        _, call = await self.check({"result": "correct", "parts": []}, key=key, text="My choice: A. round")
+        self.assertIn("A. round\nB. square\n", call.await_args.args[2][0]["content"])
+
     async def test_a_failed_marking_records_nothing_and_keeps_the_answer(self):
         for call in (mock.AsyncMock(return_value="no json"), mock.AsyncMock(side_effect=llm.LLMError("limit"))):
             with mock.patch.object(llm, "complete", call), self.assertRaises(HTTPException):

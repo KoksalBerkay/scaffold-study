@@ -6,6 +6,8 @@ Everything else is in workspace/practice.json:
   starters  {id: {"attempts", "draft", "skip_until", "status"}}
   custom    [{"id", "skill", "kind", "prompt", "answer", "created", + the same}], optionally with "course", "source", "minutes",
             "images" and "answer_images" (upload ids), and for a mistake from a graded exam "from_exam": true and "comment".
+            "options": ["…", …] makes it multiple choice (an empty text is a bare letter, when the question already shows the
+            letters), "multi": true when several can be right.
             "paper": true marks a question of a past paper, picked like a mistake. "timed": <minutes> keeps a past paper unseen: its
             questions ("source": "<paper>, Q<n>") appear only in a timed exam of that paper, and become "paper" when it ends
   quiz      {number: [{"ts", "choice", "ok"}]} of the PDF "quiz_source"; "quiz_sets" keeps {path: the same} of other PDFs.
@@ -132,7 +134,7 @@ def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
             "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")), "paper": bool(q.get("paper")),
             "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
-            **progress(record, today, seen), **where}
+            **_choices(q), **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
     elif view["paper"] and view["state"] == "new":
@@ -153,6 +155,10 @@ def _kept_papers(store: dict) -> list[dict]:
             row = out.setdefault(_paper(p), {"name": _paper(p), "course": p.get("course") or "", "minutes": p["timed"], "questions": 0})
             row["questions"] += 1
     return list(out.values())
+
+
+def _choices(q: dict) -> dict:
+    return {"options": q["options"], "multi": bool(q.get("multi"))} if q.get("options") else {}
 
 
 def _length(q: dict) -> float:
@@ -292,7 +298,7 @@ def _exam(store: dict) -> dict | None:
                 q = _open(key)[0]
             except HTTPException:
                 continue  # its chat was deleted meanwhile
-            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"), source=q.get("source") or "")
+            item.update(skill=q["skill"], kind=q.get("kind") or "apply", prompt=q["prompt"], images=_urls(q, "images"), source=q.get("source") or "", **_choices(q))
         if e["finished"]:
             item.update(_solution(why, q) if "question" in item else _shown_answer(q))
             last = (q.get("attempts") or [{}])[-1] if "prompt" in item and item["mark"] else {}
@@ -415,8 +421,10 @@ async def _tutor_marks(key, text: str, atts: list, stuck: bool = False) -> dict:
     save()
     asked, reference = _image_paths(q, "images"), _image_paths(q, "answer_images")
     known = examnotes.lessons(key)
+    options = "\n".join(f"{letter}. {o}".strip() for letter, o in zip("ABCDEFGH", q.get("options") or []) if o)
     message = (f"QUESTION{f' ({len(asked)} images)' if asked else ''}:\n{q['prompt']}\n\n"
-               f"REFERENCE ANSWER{f' ({len(reference)} images)' if reference else ''}:\n{q.get('answer') or ('(in the images)' if reference else '(none saved)')}\n\n"
+               + (f"THE OPTIONS, WITH THE LETTERS THE STUDENT SEES:\n{options}\n\n" if options else "")
+               + f"REFERENCE ANSWER{f' ({len(reference)} images)' if reference else ''}:\n{q.get('answer') or ('(in the images)' if reference else '(none saved)')}\n\n"
                + (f"WHAT WENT WRONG IN AN EARLIER ATTEMPT:\n{q['comment']}\n\n" if q.get("comment") else "")
                + ("LESSONS ALREADY IN THE STUDENT'S NOTES:\n" + "\n".join(known) + "\n\n" if known else "")
                + f"THE STUDENT'S ANSWER{f' ({len(photos)} images)' if photos else ''}:\n" + ("\n\n".join(x for x in (text, extra) if x) or "(blank)")

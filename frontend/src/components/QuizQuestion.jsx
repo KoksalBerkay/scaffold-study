@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, GraduationCap } from 'lucide-react'
 import Markdown from './Markdown'
 import { post, useRun } from './session'
-import { LETTERS, letterForKey, tutorQuestion } from '../practice'
+import { CHOICES, LETTERS, letterForKey, splitChoice, tutorQuestion, withChoice } from '../practice'
 
 export const questionLabel = (q) => q.source || [`Q${q.n}`, q.id && `id ${q.id}`, q.page && `PDF page ${q.page}`].filter(Boolean).join(' · ')
 
@@ -14,6 +14,26 @@ export function Options({ q, choice, answer, onPick, disabled }) {
         const tone = answer ? (l === answer ? 'right' : l === choice ? 'wrong' : '') : l === choice ? 'chosen' : ''
         return <button key={l} className={`quiz-option ${tone}`} aria-pressed={choice === l} disabled={disabled} onClick={() => onPick(l)}><b>{l}</b><span>{text}</span></button>
       })}
+    </div>
+  )
+}
+
+/** The options of a multiple-choice practice question. The choice is the first line of the answer `text`; pressing it again takes it back. */
+export function ChoiceButtons({ item, text, setText, disabled }) {
+  const { choice, work } = splitChoice(text, item.options)
+  const pick = (l) => {
+    const next = choice.includes(l) ? choice.filter((x) => x !== l) : item.multi ? [...choice, l].sort() : [l]
+    setText(withChoice(work, next, item.options))
+  }
+  return (
+    <div className="stack choice-buttons">
+      {item.multi && <span className="muted small">More than one can be right.</span>}
+      <div className={`quiz-options ${item.options.some(Boolean) ? '' : 'letters'}`} role="group" aria-label="Your choice">
+        {item.options.map((o, i) => {
+          const on = choice.includes(CHOICES[i])
+          return <button key={CHOICES[i]} type="button" className={`quiz-option ${on ? 'chosen' : ''}`} aria-pressed={on} disabled={disabled} onClick={() => pick(CHOICES[i])}><b>{CHOICES[i]}</b>{o && <Markdown source={o} className="inline-md" />}</button>
+        })}
+      </div>
     </div>
   )
 }

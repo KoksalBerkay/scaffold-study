@@ -3,10 +3,10 @@ import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, Messa
 import { api, apiRetry, setBusy } from '../api'
 import Markdown from '../components/Markdown'
 import AnswerBox, { Stopwatch } from '../components/AnswerBox'
-import { Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
+import { ChoiceButtons, Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
 import { Report, post, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
 import Topics from './TopicsView'
 
@@ -148,6 +148,7 @@ function DueSession({ items, onEnd }) {
   const skip = () => run(async () => { await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
   const closed = !!marked || !!answer
+  const { choice, work } = splitChoice(text, item.options)
   const end = () => run(async () => { if (marked) session.count(marked.result); onEnd(await session.save(), missed.current) })
 
   return (
@@ -160,8 +161,9 @@ function DueSession({ items, onEnd }) {
       <div className="practice-why small">{item.why}{item.chat && <> · <a href={`#/chat/${item.chat}`}>{item.title}</a></>}{item.source && <> · {item.source}</>}</div>
       <Markdown source={item.prompt} />
       <Images urls={item.images} label="Question" />
-      <AnswerBox rows={item.minutes >= LONG ? 10 : 4} text={text} setText={setText} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
-        placeholder="Your answer, every part of the question. Help stays closed until you hand it in." />
+      {item.options && <ChoiceButtons item={item} text={text} setText={setText} disabled={busy || closed} />}
+      <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => setText(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
+        placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
       {marked ? <>
         <Marked marked={marked} setMarked={setMarked} itemKey={item.key} busy={busy} run={run} />
         <div><button className="btn primary" autoFocus disabled={busy} onClick={() => run(() => next(marked.result))}>{i + 1 < queue.length ? 'Next question' : 'Finish'} <ArrowRight size={15} /></button></div>
@@ -378,7 +380,8 @@ function ExamRunning({ exam, onExam }) {
           </> : <>
             <Markdown source={x.prompt} />
             <Images urls={x.images} label="Question" />
-            <textarea rows={exam.paper && x.images.length ? 12 : 5} value={answers[x.key]} aria-label={`Answer to question ${i + 1}`} onChange={(e) => set(x.key, e.target.value)} onBlur={() => save()} />
+            {x.options ? <ChoiceButtons item={x} text={answers[x.key]} setText={(v) => { set(x.key, v); save({ [x.key]: v }) }} />
+              : <textarea rows={exam.paper && x.images.length ? 12 : 5} value={answers[x.key]} aria-label={`Answer to question ${i + 1}`} onChange={(e) => set(x.key, e.target.value)} onBlur={() => save()} />}
           </>}
         </div>
       ))}

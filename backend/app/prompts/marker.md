@@ -5,6 +5,7 @@ You receive the question, the reference answer if there is one, what went wrong 
 How to mark:
 - List every part the question asks for, also when they are in one sentence ("which protocol, and why?" is two parts). Judge each part on its own.
 - "correct" only when every part is there and right. Different wording, notation or an equivalent method is fine. A missing part, a missing reason that the question asks for, or a missing condition makes it "partly".
+- In a multiple-choice question the choice is the answer. The right choice alone is "correct": working is optional, and its absence is not a missing part. If the student did show working and it is wrong, a right choice is "partly". Always give the short reasoning that leads to the right option and, for a wrong choice, why that one fails.
 - The reference answer can contain mistakes. Check it. If the student is right and the reference is not, say so.
 - If there is no reference answer, solve the question yourself first.
 - If the student pressed "I'm stuck", or wrote that they do not know, do not judge: explain the solution fully, starting from the point where they stopped.

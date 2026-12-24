@@ -1134,6 +1134,9 @@ a.btn { text-decoration: none; }
 .quiz-option.chosen { border-color: var(--accent); background: var(--accent-soft); }
 .quiz-option.right { border-color: var(--ok); background: var(--ok-soft); }
 .quiz-option.wrong { border-color: var(--bad); background: var(--bad-soft); }
+.quiz-options.letters { flex-direction: row; flex-wrap: wrap; }
+.quiz-options.letters .quiz-option { min-width: 52px; justify-content: center; }
+.quiz-option.chosen b { color: var(--text); }
 .quiz-why p { margin: 0 0 8px; }
 .quiz-fixed { margin: 0; padding: 7px 11px; border-radius: var(--radius-sm); background: var(--warn-soft); }
 @media (hover: none) { .keys-hint { display: none; } }
