@@ -27,3 +27,20 @@ export function preprocess(src) {
   out = outside(out, /([ \t]\^[\w-]+$)/gm, () => '')
   return outside(out, /^> \[!(\w+)\][-+]?[ \t]*(.*)$/gm, (kind, title) => `> **${title || kind[0].toUpperCase() + kind.slice(1)}**`)
 }
+
+export const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+
+/** Small inline renderer for table cells and properties in the notes editor. `math` turns a formula into HTML. Code is
+ *  taken out first: $a, ** and [[ -z "$x" ]] mean something else there. */
+export function inlineMarkup(s, math) {
+  const kept = []
+  const keep = (html) => { kept.push(html); return `\u0000${kept.length - 1}\u0000` }
+  const out = esc(s.replace(/`([^`]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`))
+    .replace(/\$([^$\n]+?)\$/g, (_, m) => keep(math(m))))
+    .replace(/\[\[(?!\s)([^\]|]+)\|([^\]]+)\]\]/g, '<span class="lp-wikilink" data-wiki="$1">$2</span>')
+    .replace(/\[\[(?!\s)([^\]]+)\]\]/g, (_, a) => `<span class="lp-wikilink" data-wiki="${a}">${a.replace(/^#\^?/, '')}</span>`)
+    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, '<span class="lp-link" data-href="$2">$1</span>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
+  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[+i])
+}

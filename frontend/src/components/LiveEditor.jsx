@@ -17,10 +17,10 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { classHighlighter } from '@lezer/highlight'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
+import { esc, inlineMarkup } from '../tags'
 
 /* ---------------- helpers ---------------- */
 const external = Annotation.define() // a change that came from outside (the file was rewritten), not from typing
-const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
 function renderMath(src, display) {
   try {
@@ -30,19 +30,7 @@ function renderMath(src, display) {
   }
 }
 
-/** Small inline renderer for table cells and properties. */
-function inlineHTML(s) {
-  const maths = []
-  let out = s.replace(/\$([^$\n]+?)\$/g, (_, m) => { maths.push(m); return `\u0000${maths.length - 1}\u0000` })
-  out = esc(out)
-    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<span class="lp-wikilink" data-wiki="$1">$2</span>')
-    .replace(/\[\[([^\]]+)\]\]/g, (_, a) => `<span class="lp-wikilink" data-wiki="${a}">${a.replace(/^#\^?/, '')}</span>`)
-    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, '<span class="lp-link" data-href="$2">$1</span>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => renderMath(maths[+i], false))
-}
+const inlineHTML = (s) => inlineMarkup(s, (src) => renderMath(src, false))
 
 /* ---------------- widgets ---------------- */
 class MathWidget extends WidgetType {
@@ -226,6 +214,7 @@ function build(state) {
         }
         case 'Link': {
           const n = node.node
+          if (!n.getChild('URL') && !n.getChild('LinkLabel')) return // argv[0]: brackets, not a link
           const marks = []
           for (let c = n.firstChild; c; c = c.nextSibling) if (c.name === 'LinkMark') marks.push(c)
           if (marks.length >= 2 && !touches(sel, from, to)) {
@@ -344,7 +333,7 @@ function build(state) {
     if (!touches(sel, a, b)) add(a, b, Decoration.replace({ widget: new MathWidget(m[1], false) }))
     else add(a, b, mark('lp-math-inline-src'))
   }
-  for (const m of text.matchAll(/\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g)) {
+  for (const m of text.matchAll(/\[\[(?!\s)([^\]|]+?)(?:\|([^\]]+))?\]\]/g)) {
     const a = m.index, b = a + m[0].length
     if (inSkip(a, b) || !free(a, b)) continue
     if (!touches(sel, a, b)) {
