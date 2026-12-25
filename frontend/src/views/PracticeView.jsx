@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, MessageSquareText, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, Undo2, X, Zap } from 'lucide-react'
+import { ArrowRight, BookOpen, Check, Eye, FileWarning, LifeBuoy, Loader2, MessageSquareText, Pencil, Play, Plus, RotateCcw, Send, SkipForward, Target, Timer, Undo2, X, Zap } from 'lucide-react'
 import { api, apiRetry, setBusy } from '../api'
 import Markdown from '../components/Markdown'
 import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { ChoiceButtons, Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
-import { Report, post, useRun, useSession } from '../components/session'
+import { Report, post, useDraft, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
 import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, askAbout, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
 import { KIND_LABEL } from '../workspace'
@@ -87,9 +87,13 @@ function MistakeRow({ item, onTry }) {
   </>
 }
 
-function Marked({ marked, setMarked, itemKey, busy, run }) {
+/** `reading`: the student goes on with the answer and has this next to it, to look at or to close. */
+function Marked({ marked, setMarked, itemKey, busy, run, reading }) {
   const [disagree, setDisagree] = useState(false)
   const correct = (result) => run(async () => { const r = await post('/api/practice/correct', { key: itemKey, result }); setMarked({ ...marked, result, note: r.note }); setDisagree(false) })
+  if (reading) {
+    return <details className="ws-answer" open><summary><b>The tutor's explanation</b> <span className="muted small">Close it to try from memory</span></summary><Markdown source={marked.feedback} /></details>
+  }
   return (
     <div className="ws-answer stack">
       <div className="row">
@@ -98,7 +102,7 @@ function Marked({ marked, setMarked, itemKey, busy, run }) {
       </div>
       <Markdown source={marked.feedback} />
       <NoteUpdate note={marked.note} setNote={(note) => setMarked({ ...marked, note })} itemKey={itemKey} busy={busy} run={run} />
-      <details><summary className="muted small">Saved answer</summary><Answer answer={marked} /></details>
+      {(marked.answer || marked.answer_images) && <details><summary className="muted small">Saved answer</summary><Answer answer={marked} /></details>}
       {marked.verdict !== 'stuck' && (disagree ? <MarkButtons busy={busy} onMark={correct} />
         : <div className="muted small">Counted as: {COUNT_LABEL[marked.result]}. <button className="link" onClick={() => setDisagree(true)}>Change it</button></div>)}
     </div>
@@ -137,12 +141,19 @@ function DueSession({ items, onEnd, onAsk }) {
   const [answer, setAnswer] = useState(null) // the saved answer, when the tutor could not mark
   const [failed, setFailed] = useState(false)
   const [marking, setMarking] = useState('')
+  const [working, setWorking] = useState(false) // going on with an answer the tutor already explained
   const missed = useRef([])
+  const counted = useRef(null) // the result this question has in the session, so finishing it does not count it twice
+  const card = useRef(null)
   const item = queue[i]
+  const drafts = useDraft(item.key)
+  const type = (v) => { setText(v); drafts.change(v) }
+  const tally = (result) => { if (result !== counted.current) { session.count(result, counted.current); counted.current = result } }
 
   const advance = async (q) => {
     if (i + 1 < q.length) {
-      setQueue(q); setI(i + 1); setText(q[i + 1].draft); setAtts([]); setMarked(null); setAnswer(null); setFailed(false); setStarted(Date.now())
+      setQueue(q); setI(i + 1); setText(q[i + 1].draft); setAtts([]); setMarked(null); setAnswer(null); setFailed(false); setWorking(false); setStarted(Date.now())
+      counted.current = null
       return
     }
     onEnd(await session.save(), missed.current)
@@ -150,34 +161,55 @@ function DueSession({ items, onEnd, onAsk }) {
   const next = async (result) => {
     const again = result === 'missed' && !item.again
     if (again) missed.current.push(item.skill)
-    await advance(again && item.minutes < LONG ? [...queue, { ...item, again: true, draft: '', state: 'retry', why: 'Missed a moment ago: one more try' }] : queue)
+    await advance(again && item.minutes < LONG ? [...queue, { ...item, again: true, draft: '', go_on: false, state: 'retry', why: 'Missed a moment ago: one more try' }] : queue)
   }
   const check = (stuck) => {
     setMarking(stuck ? 'stuck' : 'check')
-    run(async () => { const m = await post('/api/practice/check', { key: item.key, text, stuck, attachments: atts }); session.count(m.result); setMarked(m); return true })
+    run(async () => {
+      await drafts.drop()
+      const m = await post('/api/practice/check', { key: item.key, text, stuck, helped: working, attachments: atts })
+      tally(m.result); setMarked(m); setWorking(false); setFailed(false)
+      return true
+    })
       .then((ok) => { setMarking(''); if (!ok) setFailed(true) })
   }
-  const reveal = () => run(async () => setAnswer(await post('/api/practice/reveal', { key: item.key, text })))
+  const goOn = () => {
+    setWorking(true)
+    requestAnimationFrame(() => { const box = card.current?.querySelector('.answer-box textarea'); box?.focus(); box?.scrollIntoView({ block: 'center' }) })
+  }
+  // the page was closed or reloaded after the explanation: take the attempt up again
+  const resume = () => run(async () => {
+    const [last] = await api(`/api/practice/feedback?key=${encodeURIComponent(item.key)}`)
+    if (!text.trim()) setText(last.text)
+    setMarked(last)
+    goOn()
+  })
+  // text typed after an explanation is always finished with it, so it never counts as solved alone
+  useEffect(() => { if (item.go_on && item.draft) resume() }, [i]) // eslint-disable-line
+  const reveal = () => run(async () => { await drafts.drop(); setAnswer(await post('/api/practice/reveal', { key: item.key, text })) })
   const markSelf = (result) => run(async () => {
     const { note } = await post('/api/practice/result', { key: item.key, result, text })
     if (note) toast(note.status === 'error' ? { kind: 'error', text: `Not saved to your notes. ${note.message}`, timeout: 12000 } : { kind: 'success', text: noteText(note) })
-    session.count(result)
+    tally(result)
     await next(result)
   })
-  const skip = () => run(async () => { await post('/api/practice/skip', { key: item.key }); await advance(queue) })
+  const skip = () => run(async () => { await drafts.flush(); await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
   // the question, the attempt and the marking go into a new chat. The result is saved already
   const ask = () => run(async () => {
+    await drafts.flush()
     await session.save()
     const picture = (url, k) => ({ id: url.split('/').pop(), name: `question ${k + 1}.png`, kind: 'image', url })
     await onAsk(askAbout(item, text, marked), { title: item.skill }, [...item.images.map(picture), ...atts])
   })
-  const closed = !!marked || !!answer
+  const closed = (!!marked && !working) || !!answer
   const { choice, work } = splitChoice(text, item.options)
-  const end = () => run(async () => { onEnd(await session.save(), missed.current) })
+  const end = () => run(async () => { await drafts.flush(); onEnd(await session.save(), missed.current) })
+  const nextLabel = i + 1 < queue.length ? 'Next question' : 'Finish'
+  const unfinished = marked && marked.verdict !== 'correct' && marked.result !== 'independent'
 
   return (
-    <div className="card stack practice-card">
+    <div className="card stack practice-card" ref={card}>
       <div className="row between small muted">
         <span className="row"><span>Question {i + 1} of {queue.length}</span>{!closed && <Stopwatch key={i} started={started} hint={`of about ${item.minutes} min`} />}</span>
         <button className="link" disabled={busy} onClick={end}>End session</button>
@@ -187,22 +219,28 @@ function DueSession({ items, onEnd, onAsk }) {
       {item.lesson && <Refresher key={i} item={item} onStart={() => !closed && setStarted(Date.now())} />}
       <Markdown source={item.prompt} />
       <Images urls={item.images} label="Question" />
-      {item.options && <ChoiceButtons item={item} text={text} setText={setText} disabled={busy || closed} />}
-      <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => setText(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
+      {item.options && <ChoiceButtons item={item} text={text} setText={type} disabled={busy || closed} />}
+      {item.go_on && !marked && !answer && <div className="callout row"><span className="grow">The tutor explained this one to you today. You can finish that answer, or try again without help.</span>
+        <button className="btn small" disabled={busy} onClick={resume}><Pencil size={13} /> Continue my answer</button></div>}
+      <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => type(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
         placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
-      {marked ? <>
-        <Marked marked={marked} setMarked={(m) => { if (m.result !== marked.result) session.count(m.result, marked.result); setMarked(m) }} itemKey={item.key} busy={busy} run={run} />
-        <div className="row"><button className="btn primary" autoFocus disabled={busy} onClick={() => run(() => next(marked.result))}>{i + 1 < queue.length ? 'Next question' : 'Finish'} <ArrowRight size={15} /></button>
-          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
-      </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : (
+      {marked && !working ? <>
+        <Marked marked={marked} setMarked={(m) => { if (m.result !== marked.result) tally(m.result); setMarked(m) }} itemKey={item.key} busy={busy} run={run} />
         <div className="row">
-          <button className="btn primary" onClick={() => check(false)} disabled={busy || empty}>{marking === 'check' ? <Loader2 size={15} className="spin" /> : <Send size={15} />} {marking === 'check' ? 'The tutor is marking' : 'Hand in'}</button>
-          <button className="btn" onClick={() => check(true)} disabled={busy}>{marking === 'stuck' ? <Loader2 size={15} className="spin" /> : <LifeBuoy size={15} />} {marking === 'stuck' ? 'The tutor is explaining' : "I'm stuck"}</button>
+          {unfinished && <button className="btn primary" disabled={busy} onClick={goOn}><Pencil size={15} /> Keep working on my answer</button>}
+          <button className={`btn ${unfinished ? '' : 'primary'}`} autoFocus={!unfinished} disabled={busy} onClick={() => run(() => next(marked.result))}>{nextLabel} <ArrowRight size={15} /></button>
+          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
+      </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : <>
+        <div className="row">
+          <button className="btn primary" onClick={() => check(false)} disabled={busy || empty}>{marking === 'check' ? <Loader2 size={15} className="spin" /> : <Send size={15} />} {marking === 'check' ? 'The tutor is marking' : working ? 'Hand in again' : 'Hand in'}</button>
+          <button className="btn" onClick={() => check(true)} disabled={busy}>{marking === 'stuck' ? <Loader2 size={15} className="spin" /> : <LifeBuoy size={15} />} {marking === 'stuck' ? 'The tutor is explaining' : working ? "I'm still stuck" : "I'm stuck"}</button>
           {failed && <button className="btn" onClick={reveal} disabled={busy}><Eye size={15} /> Compare it yourself</button>}
           <span className="grow" />
-          <button className="btn ghost" onClick={skip} disabled={busy}><SkipForward size={15} /> Not today</button>
+          {working ? <button className="btn ghost" onClick={() => run(async () => { await drafts.flush(); await next(marked.result) })} disabled={busy}>{nextLabel} <ArrowRight size={15} /></button>
+            : <button className="btn ghost" onClick={skip} disabled={busy}><SkipForward size={15} /> Not today</button>}
         </div>
-      )}
+        {working && <Marked marked={marked} reading />}
+      </>}
     </div>
   )
 }

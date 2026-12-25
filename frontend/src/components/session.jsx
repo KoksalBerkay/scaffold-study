@@ -19,6 +19,31 @@ export function useRun() {
   return [busy, run]
 }
 
+/** Keeps what is typed for a question on the server: shortly after a change and when the page is left.
+ *  `flush` saves now; `drop` forgets a waiting save, because the text is being handed in. Both wait for a save on its way. */
+export function useDraft(key) {
+  const ref = useRef(null)
+  const d = ref.current ||= { waiting: null, timer: 0, sending: Promise.resolve() }
+  const flush = () => {
+    clearTimeout(d.timer)
+    const body = d.waiting
+    d.waiting = null
+    if (body) d.sending = d.sending.then(() => api('/api/practice/draft', { method: 'POST', body, keepalive: true })).catch(() => {}) // the next change saves it again
+    return d.sending
+  }
+  const change = (text) => {
+    clearTimeout(d.timer)
+    d.waiting = { key, text }
+    d.timer = setTimeout(flush, 1500)
+  }
+  const drop = () => { clearTimeout(d.timer); d.waiting = null; return d.sending }
+  useEffect(() => {
+    window.addEventListener('pagehide', flush)
+    return () => { window.removeEventListener('pagehide', flush); flush() }
+  }, []) // eslint-disable-line
+  return { change, flush, drop }
+}
+
 /** Measures a session and keeps it in the log as one entry: from the first result or the first minute on, then every minute,
  *  and when it ends or the page is left. So closing the app in the middle loses no more than a minute.
  *  `link`: the plan link it belongs to, by default the page it runs on. `before`: the counts, minutes and log entry of a session that goes on;

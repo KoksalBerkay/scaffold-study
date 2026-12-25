@@ -260,6 +260,25 @@ class Marking(Fresh):
         with self.assertRaises(HTTPException):
             await self.check({"result": "wrong"}, text=" ")
 
+    async def test_an_explained_answer_can_be_finished(self):
+        view = lambda: next(i for i in practice.collect(practice.load_store()) if i["key"] == "starter:sample-one")  # noqa: E731
+        await self.check({"feedback": "Start from the rule."}, text="half", stuck=True)
+        self.assertTrue(view()["go_on"])
+        await practice.draft({"key": "starter:sample-one", "text": "half and more"})
+        self.assertEqual(view()["draft"], "half and more")
+        out, call = await self.check({"result": "wrong", "mistake": "method", "lesson": "Check it."}, text="half and more", helped=True)
+        sent = call.await_args.args[2][0]["content"]
+        self.assertIn("half\n\nYOUR EXPLANATION, WHICH THE STUDENT HAS READ:\nStart from the rule.", sent)
+        self.assertEqual((out["result"], view()["misses"], view()["draft"]), ("missed", 1, ""))
+        await self.check({"result": "wrong"}, text="again", helped=True)
+        self.assertEqual(view()["misses"], 1)  # still the same miss
+        out, _ = await self.check({"result": "correct", "parts": [], "mistake": "none", "lesson": "x"}, text="whole", helped=True)
+        self.assertEqual((out["result"], out["verdict"], out["mistake"]), ("guided", "correct", ""))  # right, but not alone
+        self.assertEqual((view()["state"], view()["go_on"], self.last()["helped"]), ("guided", False, True))
+        self.assertNotIn("lesson", self.last())
+        _, call = await self.check({"result": "wrong"}, text="new try")
+        self.assertNotIn("WHICH THE STUDENT HAS READ", call.await_args.args[2][0]["content"])
+
     async def test_options_reach_the_window_and_the_tutor(self):
         key = (await practice.add_custom({"prompt": "Which leaf?", "answer": "round"}))["key"]
         store = practice.load_store()

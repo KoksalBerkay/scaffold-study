@@ -19,7 +19,7 @@ Everything else is in workspace/practice.json:
   marks     [Done, Did part and Not today on plan tasks], see planmarks.py
 
 An attempt is {"ts", "result": independent | guided | missed, "text"} and, when the Tutor marked it, "mistake", "verdict", "parts",
-"feedback" and "lesson". "note" is what examnotes.py wrote into the student's past-exam note after it. The chat panel's older got_it counts as guided (it
+"feedback" and "lesson". "helped": true marks an answer finished after the Tutor explained it. "note" is what examnotes.py wrote into the student's past-exam note after it. The chat panel's older got_it counts as guided (it
 is pressed after reading the answer) and again as missed. Endpoints run on the event loop and change files in one step."""
 from __future__ import annotations
 
@@ -114,7 +114,8 @@ def progress(record: dict, today: dt.date, seen: float | None = None) -> dict:
         elif result == "guided":
             state, streak = "guided", 0
         elif result == "missed":
-            state, streak, misses = "retry", 0, misses + 1
+            misses += not (a.get("helped") and state == "retry")  # the same miss, not solved yet
+            state, streak = "retry", 0
         else:
             continue
         last = day
@@ -132,12 +133,18 @@ def progress(record: dict, today: dt.date, seen: float | None = None) -> dict:
             "due": due <= today and skip <= today.isoformat()}
 
 
+def _can_go_on(record: dict, today: dt.date) -> bool:
+    """Whether the Tutor explained the last attempt today and it is not right yet, so the student can finish it."""
+    last = (record.get("attempts") or [{}])[-1]
+    return bool(last.get("feedback")) and last.get("verdict") != "correct" and last.get("result") != "independent" and _day(last.get("ts") or 0) == today
+
+
 def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -> dict:
     kind = q.get("kind") or "apply"
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
             "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")), "paper": bool(q.get("paper")),
             "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
-            "lesson": _lesson_title(q), **_choices(q), **progress(record, today, seen), **where}
+            "go_on": _can_go_on(record, today), "lesson": _lesson_title(q), **_choices(q), **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
     elif view["paper"] and view["state"] == "new":
@@ -356,6 +363,18 @@ async def overview():
             "topics": any((WORKSPACE / "topics").glob("*.json")), "log": store["log"][-20:][::-1], "minutes_today": sum(e["minutes"] for e in store["log"] if e["date"] == today)}
 
 
+@router.post("/api/practice/draft")
+async def draft(body: dict = Body(...)):
+    """Keep what the student is typing, so leaving the page or a reload loses nothing."""
+    _refuse_locked(body.get("key"))
+    _, record, save = _open(body.get("key"))
+    text = _text(body.get("text"))
+    if text != (record.get("draft") or ""):
+        record["draft"] = text
+        save()
+    return {"ok": True}
+
+
 @router.post("/api/practice/reveal")
 async def reveal(body: dict = Body(...)):
     """The answer. What the student typed is kept as a draft until they mark the attempt."""
@@ -432,13 +451,14 @@ RESULTS = {"correct": "independent", "partly": "missed", "wrong": "missed"}
 @router.post("/api/practice/check")
 async def check(body: dict = Body(...)):
     """The Tutor marks an answer the student wrote alone: every part of the question, the first mistake and its type.
-    `stuck`: the student gave up, so it is a full explanation and counts as solved with help."""
+    `stuck`: the student gave up, so it is a full explanation and counts as solved with help.
+    `helped`: the student goes on with an answer the Tutor already explained, so a right one counts as solved with help."""
     _refuse_locked(body.get("key"))
     atts = [a for a in body.get("attachments") or [] if isinstance(a, dict) and a.get("id")]
-    return await _tutor_marks(body.get("key"), _text(body.get("text")), atts, bool(body.get("stuck")))
+    return await _tutor_marks(body.get("key"), _text(body.get("text")), atts, bool(body.get("stuck")), bool(body.get("helped")))
 
 
-async def _tutor_marks(key, text: str, atts: list, stuck: bool = False) -> dict:
+async def _tutor_marks(key, text: str, atts: list, stuck: bool = False, helped: bool = False) -> dict:
     q, record, save = _open(key)
     extra, photos = chat.expand_attachments(atts)
     if not (text or extra or photos or stuck):
@@ -447,12 +467,15 @@ async def _tutor_marks(key, text: str, atts: list, stuck: bool = False) -> dict:
     save()
     asked, reference = _image_paths(q, "images"), _image_paths(q, "answer_images")
     known = examnotes.lessons(key)
+    before = (record.get("attempts") or [{}])[-1] if helped else {}
     options = "\n".join(f"{letter}. {o}".strip() for letter, o in zip("ABCDEFGH", q.get("options") or []) if o)
     message = (f"QUESTION{f' ({len(asked)} images)' if asked else ''}:\n{q['prompt']}\n\n"
                + (f"THE OPTIONS, WITH THE LETTERS THE STUDENT SEES:\n{options}\n\n" if options else "")
                + f"REFERENCE ANSWER{f' ({len(reference)} images)' if reference else ''}:\n{q.get('answer') or ('(in the images)' if reference else '(none saved)')}\n\n"
                + (f"WHAT WENT WRONG IN AN EARLIER ATTEMPT:\n{q['comment']}\n\n" if q.get("comment") else "")
                + ("LESSONS ALREADY IN THE STUDENT'S NOTES:\n" + "\n".join(known) + "\n\n" if known else "")
+               + (f"THE STUDENT'S ANSWER BEFORE YOUR EXPLANATION:\n{before.get('text') or '(blank)'}\n\n"
+                  f"YOUR EXPLANATION, WHICH THE STUDENT HAS READ:\n{before['feedback']}\n\n" if before.get("feedback") else "")
                + f"THE STUDENT'S ANSWER{f' ({len(photos)} images)' if photos else ''}:\n" + ("\n\n".join(x for x in (text, extra) if x) or "(blank)")
                + ("\n\nThe student pressed “I'm stuck” here." if stuck else ""))
     try:
@@ -464,11 +487,12 @@ async def _tutor_marks(key, text: str, atts: list, stuck: bool = False) -> dict:
         raise HTTPException(502, "The tutor's marking could not be read. Try again, or compare with the answer yourself.")
     parts = [{"part": _text(p.get("part"), 200), "ok": bool(p.get("ok"))} for p in verdict.get("parts") or [] if isinstance(p, dict)]
     right = verdict.get("result") == "correct" and all(p["ok"] for p in parts)  # one missing part is not a pass
-    result = "guided" if stuck else "independent" if right else "missed"
-    mistake = verdict.get("mistake") if verdict.get("mistake") in MISTAKES and result != "independent" else ""
+    result = "guided" if stuck or (helped and right) else "independent" if right else "missed"
+    mistake = verdict.get("mistake") if verdict.get("mistake") in MISTAKES and not (right and not stuck) else ""
     said = {"verdict": "stuck" if stuck else "correct" if right else "partly" if verdict["result"] == "correct" else verdict["result"],
             "parts": [] if stuck else parts, "feedback": chat.normalize_math(verdict["feedback"])}
-    _record(key, result, text, mistake, **said, lesson="" if result == "independent" else _text(verdict.get("lesson"), 400))
+    _record(key, result, text, mistake, **said, helped=helped,
+            lesson="" if right and not stuck else _text(verdict.get("lesson"), 400))
     return {"result": result, "mistake": mistake, **said, "note": _save_note(key), **_shown_answer(q)}
 
 
