@@ -22,7 +22,8 @@ function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {} } cat
 function store(patch) { try { localStorage.setItem(KEY, JSON.stringify({ ...load(), ...patch })) } catch (e) { /* private mode */ } }
 
 export default function DrillsView({ drill, onAsk }) {
-  const d = DRILLS.find((x) => x.id === drill)
+  const [name, first] = (drill || '').split('/') // "sql/having" opens that exercise
+  const d = DRILLS.find((x) => x.id === name)
   return (
     <div className="plan practice drills">
       {!d ? <Overview /> : (
@@ -30,7 +31,7 @@ export default function DrillsView({ drill, onAsk }) {
           <div className="page-head">
             <div><a className="link small back-link" href="#/drills"><ArrowLeft size={13} /> Drills</a><h1>{d.title}</h1><p className="muted">{d.course}</p></div>
           </div>
-          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
+          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} first={first} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
         </>
       )}
     </div>
@@ -134,14 +135,14 @@ function QuickRound({ drill, onAsk, onAgain }) {
 
 /* ================= SQL and relational algebra ================= */
 
-function Tasks({ kind, onAsk }) {
+function Tasks({ kind, first, onAsk }) {
   const [tasks, setTasks] = useState(null)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(() => ({ done: {}, drafts: {}, ...load()[kind] }))
   const [id, setId] = useState(null)
   const session = useSession('practice', kind === 'sql' ? 'Databases drill: SQL' : 'Databases drill: relational algebra')
   useEffect(() => {
-    apiRetry('/api/drills').then((r) => { setTasks(r[kind]); setId((r[kind].find((t) => !saved.done[t.id]) || r[kind][0]).id) }).catch((e) => setError(e.message))
+    apiRetry('/api/drills').then((r) => { setTasks(r[kind]); setId((r[kind].find((t) => t.id === first) || r[kind].find((t) => !saved.done[t.id]) || r[kind][0]).id) }).catch((e) => setError(e.message))
   }, []) // eslint-disable-line
   const save = (patch) => setSaved((s) => { const next = { ...s, ...patch(s) }; store({ [kind]: next }); return next })
   if (error) return <div className="card">{error}</div>
@@ -172,12 +173,13 @@ function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
   const [value, setValue] = useState(draft ?? (algebra ? [] : ''))
   const [result, setResult] = useState(null)
   const [solution, setSolution] = useState(null)
+  const [plan, setPlan] = useState(false) // the steps in words, before the solution
   const [busy, run] = useRun()
   const change = (v) => { setValue(v); onDraft(v) }
   const check = () => run(async () => {
     const r = await api('/api/drills/check', { method: 'POST', body: { id: task.id, [algebra ? 'steps' : 'sql']: value } })
     setResult(r)
-    if (r.ok) onSolved(solution ? 'helped' : 'alone')
+    if (r.ok) onSolved(solution || plan ? 'helped' : 'alone')
   })
   const show = () => run(async () => setSolution(await api(`/api/drills/${task.id}/solution`)))
   const written = algebra ? value.map((s, i) => `T${i + 1} = ${describe(s)}`).join('\n') : value
@@ -197,10 +199,12 @@ function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
             <div className="row wrap">
               <button className="btn primary" disabled={busy || !value.length} onClick={check}><Play size={14} /> Check</button>
               <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>
+              {!algebra && task.plan.length > 0 && !plan && !solution && <button className="btn ghost" onClick={() => setPlan(true)}>Show the steps in words</button>}
               {!solution && <button className="btn ghost" disabled={busy} onClick={show}>Show the solution</button>}
             </div>
           </div>
         </div>
+        {plan && <div className="drill-solution"><b>The steps</b><ol>{task.plan.map((x) => <li key={x}>{x}</li>)}</ol><p className="muted small">Write only the first query, without WITH and the brackets, and press Check. It will say that this is not the answer yet, and below that you see its rows. For a later step, keep WITH and the steps so far, and end with SELECT * FROM the step.</p></div>}
         {result && <Result r={result} onNext={onNext} />}
         {solution && (
           <div className="drill-solution stack">

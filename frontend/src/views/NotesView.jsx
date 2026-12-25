@@ -167,6 +167,7 @@ export default function NotesView({ initial }) {
     if (!href) return
     if (href.startsWith('file://')) return openExternal(materialUrl(href))
     if (/^(https?|mailto):/i.test(href)) return openExternal(href)
+    if (href.startsWith('#/')) { window.location.hash = href; return } // another page of the app
     if (/^[a-z][\w+.-]*:/i.test(href)) return // other schemes (javascript:, data:, …) never open
     let raw = href
     try { raw = decodeURIComponent(href) } catch { /* keep as written */ }

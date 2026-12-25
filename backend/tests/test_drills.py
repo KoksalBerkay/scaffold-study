@@ -33,6 +33,14 @@ class Mistakes(unittest.TestCase):
         ("having", "SELECT R.RiderID, R.Name, SUM(Minutes) FROM RIDER R, RIDE D WHERE R.RiderID = D.RiderID GROUP BY R.RiderID, R.Name HAVING COUNT(*) >= 3"),
         ("distinct-count", "SELECT RiderID, COUNT(StationID) FROM RIDE GROUP BY RiderID HAVING COUNT(StationID) >= 3"),
         ("average-own", "SELECT RideID, Minutes FROM RIDE WHERE Minutes > (SELECT AVG(Minutes) FROM RIDE)"),
+        ("average-total", "SELECT AVG(Minutes) FROM RIDE"),
+        ("own-shortest", "SELECT RiderID, RideID, Minutes FROM RIDE WHERE Minutes IN (SELECT MIN(Minutes) FROM RIDE GROUP BY RiderID)"),
+        ("max-group", "SELECT Area, S.StationID, COUNT(*) FROM STATION S, RIDE D WHERE S.StationID = D.StationID GROUP BY Area, S.StationID HAVING COUNT(*) = (SELECT MAX(C) FROM (SELECT COUNT(*) AS C FROM RIDE GROUP BY StationID))"),
+        ("two-years", "SELECT A.RiderID, SUM(A.Minutes), SUM(B.Minutes) FROM RIDE A, RIDE B WHERE A.RiderID = B.RiderID AND A.RDate < '2026-01-01' AND B.RDate >= '2026-01-01' GROUP BY A.RiderID HAVING SUM(B.Minutes) > SUM(A.Minutes)"),
+        ("best-per-two", "WITH B AS (SELECT StationID, MAX(Minutes) AS M FROM RIDE GROUP BY StationID) SELECT DISTINCT S.SName, R.Plan, R.RiderID FROM RIDE D, RIDER R, STATION S, B WHERE D.RiderID = R.RiderID AND D.StationID = S.StationID AND S.Area = 'Centre' AND B.StationID = D.StationID AND D.Minutes = B.M"),
+        ("below-overall", "WITH O AS (SELECT CID, AVG(Grade) AS A FROM ENROLL GROUP BY CID) SELECT E.CID, S.Country, AVG(E.Grade), COUNT(*) FROM ENROLL E, STUDENT S, O WHERE E.SID = S.SID AND E.CID = O.CID GROUP BY E.CID, S.Country, O.A HAVING AVG(E.Grade) < O.A AND COUNT(DISTINCT E.SID) >= 3"),
+        ("below-overall", "WITH H AS (SELECT CID FROM ENROLL GROUP BY CID HAVING COUNT(DISTINCT SID) >= 3), C AS (SELECT E.CID, S.Country, AVG(E.Grade) AS A, COUNT(*) AS N FROM ENROLL E, STUDENT S, H WHERE E.SID = S.SID AND E.CID = H.CID GROUP BY E.CID, S.Country), O AS (SELECT CID, AVG(A) AS M FROM C GROUP BY CID) SELECT C.CID, C.Country, C.A, C.N FROM C, O WHERE C.CID = O.CID AND C.A < O.M"),
+        ("below-overall", "WITH H AS (SELECT CID FROM ENROLL GROUP BY CID HAVING COUNT(DISTINCT SID) >= 3), P AS (SELECT CID, SID, AVG(Grade) AS G FROM ENROLL GROUP BY CID, SID), O AS (SELECT CID, AVG(G) AS M FROM P GROUP BY CID) SELECT E.CID, S.Country, AVG(E.Grade), COUNT(*) FROM ENROLL E, STUDENT S, H, O WHERE E.SID = S.SID AND E.CID = H.CID AND E.CID = O.CID GROUP BY E.CID, S.Country, O.M HAVING AVG(E.Grade) < O.M"),
         ("group-average", "SELECT RiderID, SUM(Minutes) FROM RIDE GROUP BY RiderID HAVING SUM(Minutes) > (SELECT AVG(Minutes) FROM RIDE)"),
         ("always", "SELECT SID, SName FROM STUDENT WHERE SID NOT IN (SELECT SID FROM ENROLL WHERE Grade < 18)"),
         ("all-of", "SELECT S.SID, S.SName FROM STUDENT S, ENROLL E, COURSE C WHERE S.SID = E.SID AND E.CID = C.CID AND Level = 'Basic' GROUP BY S.SID, S.SName HAVING COUNT(*) = (SELECT COUNT(*) FROM COURSE WHERE Level = 'Basic')"),
@@ -58,6 +66,21 @@ class Mistakes(unittest.TestCase):
         self.assertEqual(len(fine("SELECT x FROM t WHERE x IN (SELECT z FROM t GROUP BY x)")), 1)
         self.assertEqual(len(fine("SELECT x, COUNT(*) FROM t")), 1)
         self.assertEqual(len(fine("SELECT x, COUNT(*) FROM t GROUP BY x, COUNT(*)")), 1)
+
+    def test_other_ways_to_write_the_same_steps(self):
+        for tid, text in [
+            ("own-shortest", "SELECT D.RiderID, D.RideID, D.Minutes FROM RIDE D WHERE D.Minutes = (SELECT MIN(D2.Minutes) FROM RIDE D2 WHERE D2.RiderID = D.RiderID)"),
+            ("below-overall", "WITH O AS (SELECT CID, AVG(Grade) AS A FROM ENROLL GROUP BY CID HAVING COUNT(DISTINCT SID) >= 3), C AS (SELECT E.CID, S.Country, AVG(E.Grade) AS A, COUNT(*) AS N FROM ENROLL E, STUDENT S WHERE E.SID = S.SID GROUP BY E.CID, S.Country) SELECT C.CID, C.Country, C.A, C.N FROM C, O WHERE C.CID = O.CID AND C.A < O.A"),
+            ("average-total", "SELECT AVG(T) FROM (SELECT SUM(Minutes) AS T FROM RIDE GROUP BY RiderID) X"),
+            ("best-per-two", "WITH B AS (SELECT D.StationID, R.Plan, MAX(D.Minutes) AS M FROM RIDE D, RIDER R WHERE D.RiderID = R.RiderID GROUP BY D.StationID, R.Plan) SELECT DISTINCT S.SName, R.Plan, R.RiderID FROM RIDE D, RIDER R, STATION S, B WHERE D.RiderID = R.RiderID AND D.StationID = S.StationID AND S.Area = 'Centre' AND B.StationID = D.StationID AND B.Plan = R.Plan AND D.Minutes = B.M"),
+        ]:
+            self.assertTrue(sql(tid, text)["ok"], tid)
+
+    def test_a_first_step_shows_its_rows(self):
+        r = sql("max-group", "SELECT StationID, COUNT(*) FROM RIDE GROUP BY StationID")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["rows"])
+        self.assertTrue(next(t for t in drills.drills()["sql"] if t["id"] == "max-group")["plan"])
 
     def test_messages(self):
         self.assertIn("can't stand in WHERE", sql("average-own", "SELECT RideID, Minutes FROM RIDE WHERE Minutes > AVG(Minutes)")["error"])

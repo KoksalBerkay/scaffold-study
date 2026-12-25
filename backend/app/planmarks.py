@@ -119,14 +119,17 @@ def questions(head: str) -> set[int]:
     return found
 
 
-def _belongs(e: dict, head: str, links: set[str]) -> bool:
+def _belongs(e: dict, head: str, links: set[str], text: str = "") -> bool:
     """Whether a recorded session was work on this task: typed for it, a past-paper question it names, or opened from its link."""
     if e["kind"] == "study":
         return e["task"] == head
     paper, _, n = e["task"].rpartition(", Q")
     if n.isdigit() and f"#/practice/mistakes/{paper}" in links:
-        return int(n) in (questions(head) or {int(n)})
-    return unquote(e.get("link") or "") in links
+        named = questions(head)
+        return int(n) in (named | questions(text) if named else {int(n)})  # a warm-up is named in the instructions
+    # an exercise of a drill page, "#/drills/leaf/3", belongs to a task that links to the page or to another exercise of it
+    page = lambda link: re.sub(r"^(#/drills/[^/]+)/.*", r"\1", link)  # noqa: E731
+    return page(unquote(e.get("link") or "")) in {page(x) for x in links}
 
 
 def _sessions(store: dict, head: str, today: str, text: str) -> list[dict]:
@@ -134,7 +137,7 @@ def _sessions(store: dict, head: str, today: str, text: str) -> list[dict]:
     links = {unquote(x) for x in re.findall(r"\]\((#/[^)]+)\)", text)}
     task = planner.task_text(text)
     taken = {i for m in store["marks"] if m["date"] == today and m["task"] != task for i in m.get("sessions") or []}
-    return [e for e in [*store["log"], *practice.finished_exam(store)] if e["date"] == today and e["id"] not in taken and _belongs(e, head, links)]
+    return [e for e in [*store["log"], *practice.finished_exam(store)] if e["date"] == today and e["id"] not in taken and _belongs(e, head, links, text)]
 
 
 @router.post("/api/planner/recorded")

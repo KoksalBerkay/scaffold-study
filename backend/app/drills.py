@@ -65,14 +65,138 @@ TASKS = [
          text="Show the ID and minutes of the rides that were longer than the average ride starting from the same station.",
          sql="SELECT D.RideID, D.Minutes FROM RIDE D WHERE D.Minutes > (SELECT AVG(D2.Minutes) FROM RIDE D2 WHERE D2.StationID = D.StationID)",
          why="The average depends on the ride you look at, so the inner query needs the link D2.StationID = D.StationID. An aggregate cannot stand in WHERE without its own SELECT."),
-    dict(id="group-average", skill="Total against the average total", schema="bikes", columns="RiderID, total minutes",
-         text="Consider only riders with at least one ride. Show the ID and total minutes of the riders whose total is above the average total of the riders from the same city.",
-         sql="WITH TOT AS (SELECT R.RiderID, R.City, SUM(D.Minutes) AS M FROM RIDER R, RIDE D WHERE R.RiderID = D.RiderID GROUP BY R.RiderID, R.City) SELECT T.RiderID, T.M FROM TOT T WHERE T.M > (SELECT AVG(T2.M) FROM TOT T2 WHERE T2.City = T.City)",
-         why="There are two levels: first one total per rider, then the average of those totals per city. AVG(Minutes) would be the average ride instead. A WITH table keeps the first level in one place."),
-    dict(id="max-group", skill="The best of each group", schema="bikes", columns="Area, StationID, number of rides",
+    dict(id="average-total", skill="An average of totals", schema="bikes", columns="average total",
+         text="Add up the minutes of each rider with at least one ride. Show the average of these totals, one number.",
+         plan=["TOTALS: one row per rider, with the rider's total minutes.", "Final SELECT: the average of the totals in TOTALS."],
+         sql="""WITH TOTALS AS (
+    SELECT RiderID, SUM(Minutes) AS Total
+    FROM RIDE
+    GROUP BY RiderID
+)
+SELECT AVG(Total)
+FROM TOTALS""",
+         why="A total per rider needs GROUP BY RiderID, and the average runs over the finished totals. One SELECT can't do both, because AVG(SUM(Minutes)) is not allowed there. AVG(Minutes) alone would be the average ride, which is a different number."),
+    dict(id="own-shortest", skill="Which row has the minimum", schema="bikes", columns="RiderID, RideID, Minutes",
+         text="For each rider with at least one ride, show the shortest ride: the rider's ID, the ride's ID and its minutes. If two rides tie for the shortest, show both.",
+         plan=["BEST: one row per rider, with the minutes of the shortest ride.", "Final SELECT: join RIDE with BEST on the rider, and keep the rides whose minutes equal the best."],
+         sql="""WITH BEST AS (
+    SELECT RiderID, MIN(Minutes) AS MinMinutes
+    FROM RIDE
+    GROUP BY RiderID
+)
+SELECT D.RiderID, D.RideID, D.Minutes
+FROM RIDE D, BEST B
+WHERE D.RiderID = B.RiderID
+  AND D.Minutes = B.MinMinutes""",
+         why="GROUP BY RiderID gives the shortest time but loses the RideID, so BEST is joined back to RIDE. The link on RiderID is needed too: without it a ride would also pass when it equals the shortest ride of somebody else."),
+    dict(id="max-group", skill="Count first, then the best", schema="bikes", columns="Area, StationID, number of rides",
          text="For each area, show the station (or stations) with the most rides, and that number. Ignore stations without rides.",
-         sql="WITH N AS (SELECT S.Area, S.StationID, COUNT(*) AS C FROM STATION S, RIDE D WHERE S.StationID = D.StationID GROUP BY S.Area, S.StationID) SELECT N.Area, N.StationID, N.C FROM N WHERE N.C = (SELECT MAX(N2.C) FROM N N2 WHERE N2.Area = N.Area)",
-         why="First count per station, then compare each count with the maximum of its own area. Putting StationID next to MAX(…) in one GROUP BY does not say which station has the maximum."),
+         plan=["COUNTS: one row per station, with its area and its number of rides.", "BEST: one row per area, with the largest of these numbers.", "Final SELECT: join COUNTS with BEST on the area, and keep the stations whose number equals the best."],
+         sql="""WITH COUNTS AS (
+    SELECT S.Area, S.StationID, COUNT(*) AS NumRides
+    FROM STATION S, RIDE D
+    WHERE S.StationID = D.StationID
+    GROUP BY S.Area, S.StationID
+),
+BEST AS (
+    SELECT Area, MAX(NumRides) AS MaxRides
+    FROM COUNTS
+    GROUP BY Area
+)
+SELECT C.Area, C.StationID, C.NumRides
+FROM COUNTS C, BEST B
+WHERE C.Area = B.Area
+  AND C.NumRides = B.MaxRides""",
+         why="No column holds the number of rides, so it is counted first. The first step also carries Area, because the second one groups by it."),
+    dict(id="two-years", skill="One total against another", schema="bikes", columns="RiderID, total in 2025, total in 2026",
+         text="Consider the riders who rode in both 2025 and 2026. Show those with more total minutes in 2026 than in 2025: the ID and the two totals.",
+         plan=["OLD: one row per rider, with the total minutes of 2025.", "NEW: one row per rider, with the total minutes of 2026.", "Final SELECT: join OLD with NEW on the rider, and keep the riders whose new total is larger."],
+         sql="""WITH OLD AS (
+    SELECT RiderID, SUM(Minutes) AS Total
+    FROM RIDE
+    WHERE RDate >= '2025-01-01' AND RDate <= '2025-12-31'
+    GROUP BY RiderID
+),
+NEW AS (
+    SELECT RiderID, SUM(Minutes) AS Total
+    FROM RIDE
+    WHERE RDate >= '2026-01-01' AND RDate <= '2026-12-31'
+    GROUP BY RiderID
+)
+SELECT O.RiderID, O.Total, N.Total
+FROM OLD O, NEW N
+WHERE O.RiderID = N.RiderID
+  AND N.Total > O.Total""",
+         why="The two totals need different rows of RIDE, so each gets its own WHERE and its own step. Joining RIDE with itself instead would pair every 2025 ride of a rider with every 2026 ride of the same rider and count minutes several times."),
+    dict(id="group-average", skill="Total against the average total", schema="bikes", columns="RiderID, total minutes",
+         plan=["TOTALS: one row per rider, with the city and the total minutes.", "AVERAGES: one row per city, with the average of these totals.", "Final SELECT: join TOTALS with AVERAGES on the city, and keep the riders whose total is above the average."],
+         text="Consider only riders with at least one ride. Show the ID and total minutes of the riders whose total is above the average total of the riders from the same city.",
+         sql="""WITH TOTALS AS (
+    SELECT R.RiderID, R.City, SUM(D.Minutes) AS Total
+    FROM RIDER R, RIDE D
+    WHERE R.RiderID = D.RiderID
+    GROUP BY R.RiderID, R.City
+),
+AVERAGES AS (
+    SELECT City, AVG(Total) AS AvgTotal
+    FROM TOTALS
+    GROUP BY City
+)
+SELECT T.RiderID, T.Total
+FROM TOTALS T, AVERAGES A
+WHERE T.City = A.City
+  AND T.Total > A.AvgTotal""",
+         why="There are two levels: first one total per rider, then the average of those totals per city. AVG(Minutes) would be the average ride instead."),
+    dict(id="best-per-two", skill="The best for each pair", schema="bikes", columns="SName, Plan, RiderID",
+         text="For each station in the area 'Centre', display its name and, for each plan, the ID of the rider who took the longest ride from that station among the riders with that plan. Consider all rides from the station. If riders tie, show all of them, each once.",
+         plan=["LONGEST: one row per station, plan and rider, with the rider's longest ride there. Only stations in 'Centre'.", "BEST: one row per station and plan, with the largest of these values.", "Final SELECT: join LONGEST with BEST on the station and the plan, keep the riders whose value equals the best, and join STATION for the name."],
+         sql="""WITH LONGEST AS (
+    SELECT D.StationID, R.Plan, R.RiderID, MAX(D.Minutes) AS MaxMinutes
+    FROM RIDE D, RIDER R, STATION S
+    WHERE D.RiderID = R.RiderID
+      AND D.StationID = S.StationID
+      AND S.Area = 'Centre'
+    GROUP BY D.StationID, R.Plan, R.RiderID
+),
+BEST AS (
+    SELECT StationID, Plan, MAX(MaxMinutes) AS BestMinutes
+    FROM LONGEST
+    GROUP BY StationID, Plan
+)
+SELECT S.SName, B.Plan, L.RiderID
+FROM LONGEST L, BEST B, STATION S
+WHERE L.StationID = B.StationID
+  AND L.Plan = B.Plan
+  AND L.MaxMinutes = B.BestMinutes
+  AND L.StationID = S.StationID""",
+         why="“For each station … for each plan” means that riders compete inside one station and one plan. So both columns are in the GROUP BY of BEST and both are in the final join. The first step keeps one row per rider, so a rider with two equally long rides appears once. You can also skip it, take the maximum per station and plan straight from the rides, and write SELECT DISTINCT at the end."),
+    dict(id="below-overall", skill="Choose, then compare averages", schema="courses", big=True, columns="CID, Country, average grade, number of enrolments",
+         text="Consider only the courses taken by at least 3 different students. For each of these courses, show the countries whose average grade in the course is lower than the average of all grades in that course. Every enrolment counts, also when a student took the course twice. Show the course ID, the country, the average grade of that country in the course and its number of enrolments.",
+         plan=["CHOSEN: one row per course with at least 3 different students.", "OVERALL: one row per chosen course, with the average of all its grades.", "BYCOUNTRY: one row per chosen course and country, with the average grade and the number of enrolments.", "Final SELECT: join BYCOUNTRY with OVERALL on the course, and keep the rows with the lower average."],
+         sql="""WITH CHOSEN AS (
+    SELECT CID
+    FROM ENROLL
+    GROUP BY CID
+    HAVING COUNT(DISTINCT SID) >= 3
+),
+OVERALL AS (
+    SELECT E.CID, AVG(E.Grade) AS AvgAll
+    FROM ENROLL E, CHOSEN H
+    WHERE E.CID = H.CID
+    GROUP BY E.CID
+),
+BYCOUNTRY AS (
+    SELECT E.CID, S.Country, AVG(E.Grade) AS AvgCountry, COUNT(*) AS NumEnrol
+    FROM ENROLL E, STUDENT S, CHOSEN H
+    WHERE E.SID = S.SID
+      AND E.CID = H.CID
+    GROUP BY E.CID, S.Country
+)
+SELECT B.CID, B.Country, B.AvgCountry, B.NumEnrol
+FROM BYCOUNTRY B, OVERALL O
+WHERE B.CID = O.CID
+  AND B.AvgCountry < O.AvgAll""",
+         why="The course must be chosen on all its enrolments, before they are split by country. A HAVING in the step per country would count the students of one country only. OVERALL reads ENROLL again, because the average of the country averages is another number: a country with one student would weigh as much as a country with ten. A shorter version has no CHOSEN: put its HAVING into OVERALL, and the last join removes the other courses."),
     dict(id="always", skill="Always (only)", schema="courses", columns="SID, SName",
          text="Show the ID and name of the students who enrolled at least once and got a grade of at least 18 every time.",
          sql="SELECT SID, SName FROM STUDENT WHERE SID IN (SELECT SID FROM ENROLL) AND SID NOT IN (SELECT SID FROM ENROLL WHERE Grade < 18)",
@@ -125,7 +249,7 @@ def _random_rows(schema: str, rng: random.Random, big: bool = False) -> dict[str
         return {"RIDER": riders, "STATION": stations, "RIDE": rides}
     teachers = [(i, rng.choice(["Rossi", "Verdi", "Neri"]), rng.choice(["Maths", "Physics"])) for i in range(1, rng.randint(2, 3) + many)]
     courses = [(10 * i, f"Course {i}", rng.choice(teachers)[0], "Basic" if i == 1 else rng.choice(["Basic", "Advanced"])) for i in range(1, rng.randint(3, 4) + many)]
-    students = [(100 + i, rng.choice(["Eva", "Fabio", "Gaia"]), rng.choice(["Italy", "Spain"])) for i in range(rng.randint(3, 4) + many)]
+    students = [(100 + i, rng.choice(["Eva", "Fabio", "Gaia"]), rng.choice(["Italy", "Spain", "France"])) for i in range(rng.randint(3, 4) + many)]
     pairs = [(s[0], c[0], y) for s in students for c in courses for y in (2025, 2026)]
     enroll = [(*k, rng.choice([15, 17, 18, 24, 30])) for k in sorted(rng.sample(pairs, min(len(pairs), rng.randint(5, 9) * many)))]
     return {"TEACHER": teachers, "COURSE": courses, "STUDENT": students, "ENROLL": enroll}
@@ -358,7 +482,7 @@ def check(task: dict, sql: str, sets: bool = False) -> dict:
         return {**out, "message": f"Show {len(want_cols)} column{'s' if len(want_cols) > 1 else ''}: {task['columns']}. Yours has {len(columns)}."}
     worst = None
     for i in range(RANDOM_TABLES + 1):
-        data = shown if i == 0 else _random_rows(schema, random.Random(f"{task['id']}-check-{i}"))
+        data = shown if i == 0 else _random_rows(schema, random.Random(f"{task['id']}-check-{i}"), big=task.get("big", False))
         want, got = _run(schema, data, task["sql"])[1], rows if i == 0 else _run(schema, data, sql)[1]
         missing, extra = _diff(list(dict.fromkeys(want)), list(dict.fromkeys(got))) if sets else _diff(want, got)
         if not missing and not extra:
@@ -389,7 +513,7 @@ def _task(tid) -> dict:
 @router.get("/api/drills")
 def drills():
     def view(t):
-        return {k: t[k] for k in ("id", "skill", "text", "columns")} | {"tables": _tables(t["schema"], tables_of(t))}
+        return {k: t[k] for k in ("id", "skill", "text", "columns")} | {"plan": t.get("plan") or [], "tables": _tables(t["schema"], tables_of(t))}
     return {"sql": [view(t) for t in TASKS if t.get("only") != "algebra"], "algebra": [view(t) for t in TASKS if t.get("algebra")]}
 
 
@@ -425,6 +549,8 @@ def check_answer(body: dict = Body(...)):
 @router.get("/api/drills/{tid}/solution")
 def solution(tid: str):
     t = _task(tid)
+    if "\n" in t["sql"]:  # written with its own line breaks
+        return {"sql": t["sql"], "why": t["why"], "steps": t.get("algebra")}
     pretty = re.sub(r"\s+(?=(?:FROM|WHERE|GROUP BY|HAVING)\b)", "\n", t["sql"])
     pretty = re.sub(r"\s+(?=AND\b)", "\n  ", pretty)
     return {"sql": re.sub(r"\) SELECT", ")\nSELECT", pretty), "why": t["why"], "steps": t.get("algebra")}

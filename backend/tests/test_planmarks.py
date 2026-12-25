@@ -99,7 +99,7 @@ class Marks(unittest.TestCase):
         log("3 May 2020, Q2", 8.1, link="#/practice/mistakes/3%20May%202020")
         log("3 May 2020, Q3", 6.7, link="#/practice/mistakes/3%20May%202020")
         log("9 May 2020, Q1", 40)
-        log("Leaf drill", 12, link="#/drills/leaf")
+        log("Leaf drill", 12, link="#/drills/leaf/3")
         store = practice.load_store()
         now = dt.datetime.now().timestamp()
         store["exam"] = {"id": "e1", "paper": "4 May 2020", "source": "paper", "keys": [], "marks": {}, "started": now - 3000, "finished": now}
@@ -107,6 +107,7 @@ class Marks(unittest.TestCase):
         ask = lambda raw, head: asyncio.run(planmarks.recorded({"text": raw, "head": head}))  # noqa: E731
         self.assertEqual(ask(first, "Botany, 3 May 2020 Q1 and Q2"), {"minutes": 23.3, "sessions": [{"task": "3 May 2020, Q1", "minutes": 15.2}, {"task": "3 May 2020, Q2", "minutes": 8.1}]})
         self.assertEqual(ask(second, "Botany, 3 May 2020 Q3")["minutes"], 6.7)
+        self.assertEqual(ask(second + " Warm up with Q1 from the same paper.", "Botany, 3 May 2020 Q3")["minutes"], 21.9)
         self.assertEqual(ask(whole, "Botany all of it")["minutes"], 50)
         before = self.minutes()
         self.mark("done", first, "Botany, 3 May 2020 Q1 and Q2", 8, minutes=23)

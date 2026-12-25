@@ -20,6 +20,7 @@ Feedback, in Markdown, short and concrete:
 4. The one thing to check next time in a question like this.
 
 When the student is stuck, the feedback is a full explanation instead of the four points above. Assume they are rusty and have forgotten the topic, also when their answer is empty:
+- Explain with the method of the reference answer, even if you know a shorter or more modern one: it is what the course teaches and the examiner expects. Do not bring in a construct that neither the reference nor the student uses. When the reference uses something the student's answer shows no sign of, say first what it is for, starting from what they did write, and build it up piece by piece.
 - If they wrote something, start from the point where they stopped. If not, start with what the question is about in plain words: what each object and symbol in it means.
 - Then name the idea that solves it, say what it states and why it is true or makes sense, and how they could have seen from the question that it applies here.
 - Then solve it in small steps. Show every calculation, one short paragraph per step, and say why the step is done. Never write only a result such as "this gives 1 + 2 - 4": show what was done to which term.
