@@ -1259,3 +1259,8 @@ a.btn { text-decoration: none; }
   .pins > .card { display: contents; }
   .pins .drill-editor { background: var(--bg); }
 }
+/* The answer stays in sight: at the top while an explanation below it scrolls, and at the bottom while the student types and scrolls up to the question. */
+.practice-pin { position: sticky; top: 0; z-index: 2; margin: 0 -20px; padding: 10px 20px; background: var(--panel); }
+.practice-pin:focus-within, .practice-card > textarea:focus { position: sticky; bottom: 0; z-index: 2; }
+.practice-pin textarea { max-height: 34vh; }
+@media (max-height: 520px) { .practice-pin, .practice-card > textarea:focus { position: static; } }

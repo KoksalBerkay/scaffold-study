@@ -222,25 +222,26 @@ function DueSession({ items, onEnd, onAsk }) {
       {item.options && <ChoiceButtons item={item} text={text} setText={type} disabled={busy || closed} />}
       {item.go_on && !marked && !answer && <div className="callout row"><span className="grow">The tutor explained this one to you today. You can finish that answer, or try again without help.</span>
         <button className="btn small" disabled={busy} onClick={resume}><Pencil size={13} /> Continue my answer</button></div>}
-      <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => type(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
-        placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
-      {marked && !working ? <>
-        <Marked marked={marked} setMarked={(m) => { if (m.result !== marked.result) tally(m.result); setMarked(m) }} itemKey={item.key} busy={busy} run={run} />
-        <div className="row">
-          {unfinished && <button className="btn primary" disabled={busy} onClick={goOn}><Pencil size={15} /> Keep working on my answer</button>}
-          <button className={`btn ${unfinished ? '' : 'primary'}`} autoFocus={!unfinished} disabled={busy} onClick={() => run(() => next(marked.result))}>{nextLabel} <ArrowRight size={15} /></button>
-          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
-      </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : <>
-        <div className="row">
+      {/* the answer stays in sight while the explanation scrolls: typing would scroll the page back to a box out of sight */}
+      <div className={`stack ${closed ? '' : 'practice-pin'}`}>
+        <AnswerBox rows={item.minutes >= LONG && !item.options ? 10 : 4} text={work} setText={(w) => type(withChoice(w, choice, item.options))} atts={atts} setAtts={setAtts} disabled={busy || closed} onSubmit={() => !closed && !empty && !busy && check(false)}
+          placeholder={item.options ? 'Your working, if you want it checked too. You can leave this empty.' : 'Your answer, every part of the question. Help stays closed until you hand it in.'} />
+        {!closed && <div className="row">
           <button className="btn primary" onClick={() => check(false)} disabled={busy || empty}>{marking === 'check' ? <Loader2 size={15} className="spin" /> : <Send size={15} />} {marking === 'check' ? 'The tutor is marking' : working ? 'Hand in again' : 'Hand in'}</button>
           <button className="btn" onClick={() => check(true)} disabled={busy}>{marking === 'stuck' ? <Loader2 size={15} className="spin" /> : <LifeBuoy size={15} />} {marking === 'stuck' ? 'The tutor is explaining' : working ? "I'm still stuck" : "I'm stuck"}</button>
           {failed && <button className="btn" onClick={reveal} disabled={busy}><Eye size={15} /> Compare it yourself</button>}
           <span className="grow" />
           {working ? <button className="btn ghost" onClick={() => run(async () => { await drafts.flush(); await next(marked.result) })} disabled={busy}>{nextLabel} <ArrowRight size={15} /></button>
             : <button className="btn ghost" onClick={skip} disabled={busy}><SkipForward size={15} /> Not today</button>}
-        </div>
-        {working && <Marked marked={marked} reading />}
-      </>}
+        </div>}
+      </div>
+      {marked && !working ? <>
+        <Marked marked={marked} setMarked={(m) => { if (m.result !== marked.result) tally(m.result); setMarked(m) }} itemKey={item.key} busy={busy} run={run} />
+        <div className="row">
+          {unfinished && <button className="btn primary" disabled={busy} onClick={goOn}><Pencil size={15} /> Keep working on my answer</button>}
+          <button className={`btn ${unfinished ? '' : 'primary'}`} autoFocus={!unfinished} disabled={busy} onClick={() => run(() => next(marked.result))}>{nextLabel} <ArrowRight size={15} /></button>
+          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
+      </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : working && <Marked marked={marked} reading />}
     </div>
   )
 }

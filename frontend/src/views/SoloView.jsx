@@ -59,13 +59,15 @@ export default function SoloView({ onAsk }) {
         </div>
         {task.detail && <Markdown source={task.detail} />}
         {task.link.startsWith('file://') && <div><a className="btn" href={materialUrl(task.link)} target="_blank" rel="noreferrer"><FileText size={15} /> Open {task.place || 'the paper'}</a></div>}
-        <AnswerBox rows={12} text={s.text} setText={(text) => set({ text })} atts={s.atts} disabled={sending}
-          setAtts={(f) => setS((x) => ({ ...x, atts: f(x.atts) }))}
-          placeholder={project ? 'Write your code in your editor. Here you can note what you did, or leave it empty.' : 'Type your answer, or add a photo of your page.'} />
-        <div className="row">
-          <button className="btn primary" disabled={sending || (empty && !project)} onClick={() => finish(false)}><Send size={15} /> Hand in for marking</button>
-          <button className="btn" disabled={sending} onClick={() => finish(true)}><LifeBuoy size={15} /> I'm stuck</button>
-          <span className="muted small"><Lock size={12} /> Help opens when you press one of these.</span>
+        <div className="practice-pin stack">
+          <AnswerBox rows={12} text={s.text} setText={(text) => set({ text })} atts={s.atts} disabled={sending}
+            setAtts={(f) => setS((x) => ({ ...x, atts: f(x.atts) }))}
+            placeholder={project ? 'Write your code in your editor. Here you can note what you did, or leave it empty.' : 'Type your answer, or add a photo of your page.'} />
+          <div className="row">
+            <button className="btn primary" disabled={sending || (empty && !project)} onClick={() => finish(false)}><Send size={15} /> Hand in for marking</button>
+            <button className="btn" disabled={sending} onClick={() => finish(true)}><LifeBuoy size={15} /> I'm stuck</button>
+            <span className="muted small"><Lock size={12} /> Help opens when you press one of these.</span>
+          </div>
         </div>
       </div>
     </div>
