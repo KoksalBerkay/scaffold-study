@@ -1209,6 +1209,13 @@ a.btn { text-decoration: none; }
 .drill-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .drill-list .chip { display: inline-flex; align-items: center; gap: 5px; }
 .drill-list .chip.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.drill-list .chip.planned { border-style: solid; border-color: var(--accent); }
+.plan-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--accent-soft); }
+.plan-steps .chip { display: inline-flex; align-items: center; gap: 6px; border-style: solid; background: var(--panel); color: var(--text); }
+.plan-steps .chip.on { border-color: var(--accent); font-weight: 650; }
+.plan-steps .link { margin-left: auto; }
+.planned-card { border-left: 3px solid var(--accent); padding: 16px 20px; }
+.planned-card .practice-row:last-child { border-bottom: 0; }
 .drill-task { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .drill-task > .card { min-width: 0; }
 .drill-sql { width: 100%; font: 13.5px/1.6 var(--mono); font-variant-ligatures: none; resize: vertical; }

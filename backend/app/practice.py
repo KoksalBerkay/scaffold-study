@@ -139,12 +139,17 @@ def _can_go_on(record: dict, today: dt.date) -> bool:
     return bool(last.get("feedback")) and last.get("verdict") != "correct" and last.get("result") != "independent" and _day(last.get("ts") or 0) == today
 
 
+def _handled(record: dict, today: dt.date) -> bool:
+    """Whether the student tried this question today or put it off, so a plan task goes on with its next question."""
+    return any(_day(a.get("ts") or 0) == today for a in record.get("attempts") or []) or (record.get("skip_until") or "") > today.isoformat()
+
+
 def _view(key: str, q: dict, record: dict, today: dt.date, seen=None, **where) -> dict:
     kind = q.get("kind") or "apply"
     view = {"key": key, "skill": q["skill"], "kind": kind, "prompt": q["prompt"], "source": q.get("source") or "",
             "minutes": _length(q), "images": _urls(q, "images"), "course": q.get("course") or "", "from_exam": bool(q.get("from_exam")), "paper": bool(q.get("paper")),
             "draft": record.get("draft") or "", "feedback": any(a.get("feedback") for a in record.get("attempts") or []),
-            "go_on": _can_go_on(record, today), "lesson": _lesson_title(q), **_choices(q), **progress(record, today, seen), **where}
+            "go_on": _can_go_on(record, today), "handled_today": _handled(record, today), "lesson": _lesson_title(q), **_choices(q), **progress(record, today, seen), **where}
     if view["from_exam"] and view["state"] == "new":  # retried when the student or the plan picks it, never a pile of due work
         view.update(due=False, why="Lost points here in an exam. Not retried yet")
     elif view["paper"] and view["state"] == "new":

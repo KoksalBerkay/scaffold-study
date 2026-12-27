@@ -5,6 +5,7 @@ import Markdown from './Markdown'
 import { Enjoyment } from './StudyLog'
 import { useToast } from './ui'
 import { COUNT_LABEL, sessionClock } from '../practice'
+import { parseDays } from '../today'
 
 export const post = (path, body = {}) => api(path, { method: 'POST', body })
 
@@ -17,6 +18,13 @@ export function useRun() {
     try { return await fn() } catch (e) { toast({ kind: 'error', text: e.message }) } finally { setRunning(false) }
   }
   return [busy, run]
+}
+
+/** The days of the Quick Plan, or null while they load. Without a plan the page works as if nothing were planned. */
+export function usePlanDays() {
+  const [days, setDays] = useState(null)
+  useEffect(() => { api('/api/planner').then((r) => setDays(parseDays(r.files?.['Quick Plan']))).catch(() => setDays([])) }, [])
+  return days
 }
 
 /** Keeps what is typed for a question on the server: shortly after a change and when the page is left.

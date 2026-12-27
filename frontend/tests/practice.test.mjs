@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { askAbout, sessionClock, clock, letterForKey, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, questionNumber, quizRound, sessionSteps, splitChoice, topicStatus, tutorQuestion, withChoice } from '../src/practice.js'
-import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, openResumes, parseDays, resumeOf, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
+import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, isProject, onDrill, onPaper, openResumes, pageTasks, parseDays, plannedDrills, plannedItems, questionsIn, splitStart, startLink, resumeOf, savedMark, soloMessage, taskText, stillOpen } from '../src/today.js'
 
 const PLAN = `---
 hours_per_day: 2
@@ -231,4 +231,34 @@ test('a chat is offered for its own task, also when the plan text changed, and n
   assert.equal(resumeOf(two, resumes, days), undefined)
   assert.deepEqual(openResumes(resumes, days).map((r) => r.chat), ['a', 'c', 'd'])
   assert.deepEqual(openResumes(undefined, days), [])
+})
+
+test('a task opens at its own questions, in working order', () => {
+  assert.deepEqual(questionsIn('Q4–6 and Q9, 20 min'), [4, 5, 6, 9])
+  assert.deepEqual(questionsIn('Q1, Q2 and Q9'), [1, 2, 9])
+  const src = ['### Sun 9 May', '- [ ] [Botany, 3 May 2021](#/practice/mistakes/3%20May%202021) **Q2 and Q5** (~60 min, alone first): First do Q4 of [1 April 2021](#/practice/mistakes/1%20April%202021) once more from blank. Then the two. If time runs out, leave Q7 for Tuesday.',
+    '- [ ] [Botany, 2 June 2021](#/practice/mistakes/2%20June%202021) **The whole paper** (~60 min): Warm up with Q1 from the same paper.'].join('\n')
+  const [day] = parseDays(src)
+  const item = (source) => ({ source })
+  const items = ['3 May 2021, Q2', '3 May 2021, Q5', '3 May 2021, Q7', '1 April 2021, Q4', '2 June 2021, Q1', '2 June 2021, Q3'].map(item)
+  assert.deepEqual(plannedItems([day.tasks[0]], items).map((x) => x.source), ['1 April 2021, Q4', '3 May 2021, Q2', '3 May 2021, Q5'])
+  assert.deepEqual(plannedItems([day.tasks[1]], items).map((x) => x.source), ['2 June 2021, Q1', '2 June 2021, Q3'])
+  assert.equal(startLink(day.tasks[0]), '#/practice/mistakes/3%20May%202021/today/2')
+  assert.deepEqual(splitStart('3 May 2021/today/2'), { rest: '3 May 2021', start: true, line: 2 })
+  assert.deepEqual(splitStart('3 May 2021'), { rest: '3 May 2021', start: false, line: 0 })
+  assert.deepEqual(pageTasks([day], day.date, onPaper('3 May 2021')).map((t) => t.line), [2])
+  assert.deepEqual(pageTasks([day], day.date, onPaper(''), { start: true, line: 3 }).map((t) => t.line), [3])
+})
+
+test('a drill task opens at its lesson and its exercises', () => {
+  const list = [{ id: 'one', skill: 'Count first' }, { id: 'two', skill: 'The best' }, { id: 'three', skill: 'Below' }]
+  const plan = (line) => plannedDrills(parseDays(`### Sun 9 May\n${line}`)[0].tasks, 'sql', list)
+  assert.deepEqual(plan('- [ ] [Drills](#/drills/sql/three) **Steps** (~30 min): Read [[Course/Steps|Steps]] first, then **The best** and **Count first**.'),
+    { lesson: { path: 'Course/Steps.md', title: 'Steps' }, ids: ['two', 'one'] })
+  assert.deepEqual(plan('- [ ] [Drills](#/drills/sql) **Exercises 2 to 3** (~30 min): Go.').ids, ['two', 'three'])
+  assert.deepEqual(plan('- [ ] [Drills](#/drills/sql/three) **Steps** (~30 min): Go.').ids, ['three'])
+  assert.deepEqual(plan('- [ ] [Drills](#/drills/sql) **Warm-up** (~10 min): Go.'), { lesson: null, ids: [] })
+  const [t] = parseDays('### Sun 9 May\n- [ ] [Drills](#/drills/sql/one) **Steps** (~30 min): Go.')[0].tasks
+  assert.equal(startLink(t), '#/drills/sql/today/2')
+  assert.ok(onDrill('sql')(t) && !onDrill('algebra')(t))
 })

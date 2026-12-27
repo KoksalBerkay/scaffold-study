@@ -4,9 +4,10 @@ import { api, apiRetry, setBusy } from '../api'
 import Markdown from '../components/Markdown'
 import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { ChoiceButtons, Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
-import { Report, post, useDraft, useRun, useSession } from '../components/session'
+import { Report, post, useDraft, usePlanDays, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
 import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, askAbout, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
+import { iso, onPaper, pageTasks, plannedItems, splitStart } from '../today'
 import { KIND_LABEL } from '../workspace'
 import Topics from './TopicsView'
 
@@ -128,10 +129,11 @@ function Refresher({ item, onStart }) {
   )
 }
 
-function DueSession({ items, onEnd, onAsk }) {
+/** `place`: { at, of } when this question is one of several that run one after the other. onEnd gets `stopped` when the student ended it early. */
+function DueSession({ items, onEnd, onAsk, place, link }) {
   const toast = useToast()
   const [busy, run] = useRun()
-  const session = useSession('practice', items.length === 1 ? items[0].source || items[0].skill : 'Mixed practice')
+  const session = useSession('practice', items.length === 1 ? items[0].source || items[0].skill : 'Mixed practice', { link })
   const [queue, setQueue] = useState(items)
   const [i, setI] = useState(0)
   const [started, setStarted] = useState(Date.now)
@@ -204,15 +206,15 @@ function DueSession({ items, onEnd, onAsk }) {
   })
   const closed = (!!marked && !working) || !!answer
   const { choice, work } = splitChoice(text, item.options)
-  const end = () => run(async () => { await drafts.flush(); onEnd(await session.save(), missed.current) })
-  const nextLabel = i + 1 < queue.length ? 'Next question' : 'Finish'
+  const end = () => run(async () => { await drafts.flush(); onEnd(await session.save(), missed.current, true) })
+  const nextLabel = i + 1 < queue.length || (place && place.at + 1 < place.of) ? 'Next question' : 'Finish'
   const unfinished = marked && marked.verdict !== 'correct' && marked.result !== 'independent'
 
   return (
     <div className="card stack practice-card" ref={card}>
       <div className="row between small muted">
-        <span className="row"><span>Question {i + 1} of {queue.length}</span>{!closed && <Stopwatch key={i} started={started} hint={`of about ${item.minutes} min`} />}</span>
-        <button className="link" disabled={busy} onClick={end}>End session</button>
+        <span className="row"><span>Question {place ? place.at + 1 : i + 1} of {place ? place.of : queue.length}</span>{!closed && <Stopwatch key={i} started={started} hint={`of about ${item.minutes} min`} />}</span>
+        <button className="link" disabled={busy} onClick={end}>{place ? 'Save and stop' : 'End session'}</button>
       </div>
       <Head item={item} />
       <div className="practice-why small">{item.why}{item.chat && <> · <a href={`#/chat/${item.chat}`}>{item.title}</a></>}{item.source && <> · {item.source}</>}</div>
@@ -246,22 +248,79 @@ function DueSession({ items, onEnd, onAsk }) {
   )
 }
 
+/* ================= The questions of a plan task ================= */
+/** Worked on today and not left in the middle, or put off for today. */
+const handled = (x) => x.handled_today && !(x.go_on && x.draft)
+const shortName = (x, paper) => { const [p, n] = x.source.split(/, (?=Q[^,]*$)/); return p === paper ? n : `${n}, ${p}` }
+
+/** The planned questions one after the other. Each is its own session, so the log has the minutes of every question. */
+function PlannedRun({ items, paper, link, onAsk, onEnd }) {
+  const [i, setI] = useState(0)
+  const entries = useRef([])
+  const top = useRef(null)
+  useEffect(() => { if (i) top.current?.scrollIntoView({ block: 'start' }) }, [i])
+  return (
+    <div className="stack" ref={top}>
+      <div className="topic-steps small" aria-label="Planned questions">{items.map((x, k) => <span key={x.key} className={k === i ? 'on' : k < i ? 'past' : ''}>{shortName(x, paper)}</span>)}</div>
+      <DueSession key={items[i].key} items={[items[i]]} place={{ at: i, of: items.length }} link={link} onAsk={onAsk} onEnd={(entry, _, stopped) => {
+        if (entry) entries.current.push(entry)
+        if (stopped || i + 1 === items.length) onEnd(entries.current)
+        else setI(i + 1)
+      }} />
+    </div>
+  )
+}
+
+function PlannedReport({ entries, left, onClose }) {
+  const total = Math.round(entries.reduce((sum, e) => sum + e.minutes, 0))
+  return (
+    <div className="card stack practice-card">
+      <h2><Check size={19} className="ok" /> {left ? 'Saved' : 'All planned questions are done'}</h2>
+      <div>{entries.map((e) => (
+        <div key={e.id} className="practice-row small"><span className="grow">{e.task}</span>
+          {Object.keys(e.counts).map((k) => <span key={k} className={`tag count-${k}`}>{COUNT_LABEL[k]}</span>)}<span className="muted">{Math.round(e.minutes) || '<1'} min</span></div>))}</div>
+      <div className="muted small">{total || '<1'} min in total. They are filled in when you mark the task in your plan.{left > 0 && ` ${left} planned question${left > 1 ? 's are' : ' is'} still open.`}</div>
+      <div className="row"><a className="btn primary" href="#/plan">Back to my plan <ArrowRight size={15} /></a><button className="btn ghost" onClick={onClose}>See the questions</button></div>
+    </div>
+  )
+}
+
 /* ================= Mistakes from graded exams ================= */
-/** `only`: the paper or course a plan task names. */
-function Mistakes({ data, reload, only, onAsk }) {
+/** `at`: { rest, start, line } from splitStart. `rest` is the paper or course a plan task names; `start` opens the task's questions at once. */
+function Mistakes({ data, reload, at, onAsk }) {
+  const only = at.rest
+  const days = usePlanDays()
   const [running, setRunning] = useState(null)
   const [report, setReport] = useState(null)
+  const [run, setRun] = useState(null) // the planned questions, while they are being worked on
+  const [ran, setRan] = useState(null)
+  const started = useRef(false)
+  const planned = days ? plannedItems(pageTasks(days, iso(new Date()), onPaper(only), at), data.items) : []
+  const left = planned.filter((x) => !handled(x))
+  useEffect(() => {
+    if (!days || !at.start || started.current) return
+    started.current = true
+    if (left.length) setRun(left)
+  }, [days]) // eslint-disable-line
+  if (!days) return <p className="muted">Loading…</p>
+  if (run) return <PlannedRun items={run} paper={only} link={`#/practice/mistakes/${encodeURIComponent(only)}`} onAsk={onAsk} onEnd={(entries) => { setRun(null); if (entries.length) setRan(entries); reload() }} />
+  if (ran) return <PlannedReport entries={ran} left={left.length} onClose={() => setRan(null)} />
   if (running) return <DueSession items={running} onAsk={onAsk} onEnd={(entry, missed) => { setRunning(null); setReport(entry && { entry, missed }); reload() }} />
   if (report) return <Report {...report} onClose={() => { setReport(null); reload() }} />
-  const courses = Object.entries(mistakesByCourse(data.items, only))
+  const courses = Object.entries(mistakesByCourse(data.items.filter((x) => !planned.includes(x)), only))
   const papers = only ? [] : openPapers(data.items)
   return (
     <div className="stack">
-      <div className="card practice-start"><div className="grow">
-        <h2>{only ? `Questions from ${only}` : 'Questions that cost you points'}</h2>
+      {planned.length > 0 && <div className="card planned-card">
+        <div className="row between"><div><h2>Planned for today</h2><div className="muted small">{left.length ? `${left.length} of ${planned.length} open, in this order` : 'You worked on all of them today. They come back by themselves.'}</div></div>
+          {left.length > 0 ? <button className="btn primary" onClick={() => setRun(left)}><Play size={15} /> {left.length < planned.length ? 'Continue' : 'Start'}</button> : <a className="btn" href="#/plan">Back to my plan</a>}</div>
+        {planned.map((x) => <MistakeRow key={x.key} item={x} onTry={() => setRunning([x])} />)}
+      </div>}
+      {(!planned.length || courses.length > 0) && <div className="card practice-start"><div className="grow">
+        <h2>{planned.length ? 'Other questions' : only ? `Questions from ${only}` : 'Questions that cost you points'}</h2>
         <div className="muted small">{courses.length ? 'Pick one, or follow your plan. After the first retry it comes back on its own until you can do it alone on a later day.'
           : 'Add a question you lost points on, with a photo of it, and tick “I lost points on this in an exam”.'}</div>
-      </div>{only && <a className="btn" href="#/practice/mistakes">Show all</a>}{!courses.length && !only && <button className="btn" onClick={() => { window.location.hash = '/practice/add' }}><Plus size={14} /> Add one</button>}</div>
+      </div>{only && <a className="btn" href="#/practice/mistakes">Show all</a>}{!courses.length && !only && <button className="btn" onClick={() => { window.location.hash = '/practice/add' }}><Plus size={14} /> Add one</button>}</div>}
       {courses.map(([course, items]) => (
         <details key={course} open={courses.length === 1}>
           <summary><b>{course}</b> <span className="muted small">{items.filter((x) => x.state === 'retained').length} of {items.length} retained</span></summary>
@@ -577,7 +636,7 @@ export default function PracticeView({ tab: arg, onAsk }) {
       {error && <div className="callout">{error} <button className="link" onClick={load}>Try again</button></div>}
       {!data ? !error && <p className="muted">Loading…</p> : <>
         {current === 'due' && <Due data={data} reload={load} onAsk={onAsk} />}
-        {current === 'mistakes' && <Mistakes key={rest} only={rest} data={data} reload={load} onAsk={onAsk} />}
+        {current === 'mistakes' && <Mistakes key={rest} at={splitStart(rest)} data={data} reload={load} onAsk={onAsk} />}
         {current === 'topics' && <Topics key={rest} topic={rest} onAsk={onAsk} />}
         {current === 'quiz' && <Quiz onAsk={onAsk} from={questionNumber(rest)} />}
         {current === 'exam' && <Exam key={rest} source={rest} data={data} reload={load} />}

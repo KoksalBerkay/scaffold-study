@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Database, GitBranch, Loader2, MessageSquare, Play, Plus, Sigma, Network, Trash2, Workflow, X, Cpu } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, Check, Database, GitBranch, Loader2, MessageSquare, Play, Plus, Sigma, Network, Trash2, Workflow, X, Cpu } from 'lucide-react'
 import { api, apiRetry } from '../api'
+import { iso, onDrill, pageTasks, plannedDrills, splitStart } from '../today'
 import Markdown from '../components/Markdown'
 import { OP, OPS, newStep, removeStep, tree } from '../drills/algebra'
 import { round } from '../drills/quick'
 import { LETTERS, letterForKey } from '../practice'
-import { Report, useRun, useSession } from '../components/session'
+import { Report, usePlanDays, useRun, useSession } from '../components/session'
 
 const DRILLS = [
   { id: 'sql', icon: Database, course: 'Databases', title: 'Write SQL', about: 'Write the query. It runs on small tables you see and on 60 hidden sets, and shows which rows are wrong. It also notices a column missing from GROUP BY.' },
@@ -22,7 +23,8 @@ function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {} } cat
 function store(patch) { try { localStorage.setItem(KEY, JSON.stringify({ ...load(), ...patch })) } catch (e) { /* private mode */ } }
 
 export default function DrillsView({ drill, onAsk }) {
-  const [name, first] = (drill || '').split('/') // "sql/having" opens that exercise
+  const [name, ...rest] = (drill || '').split('/')
+  const at = splitStart(rest.join('/')) // "sql/having" opens that exercise, "sql/today/12" what the plan's task has
   const d = DRILLS.find((x) => x.id === name)
   return (
     <div className="plan practice drills">
@@ -31,7 +33,7 @@ export default function DrillsView({ drill, onAsk }) {
           <div className="page-head">
             <div><a className="link small back-link" href="#/drills"><ArrowLeft size={13} /> Drills</a><h1>{d.title}</h1><p className="muted">{d.course}</p></div>
           </div>
-          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} first={first} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
+          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} at={at} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
         </>
       )}
     </div>
@@ -135,40 +137,116 @@ function QuickRound({ drill, onAsk, onAgain }) {
 
 /* ================= SQL and relational algebra ================= */
 
-function Tasks({ kind, first, onAsk }) {
-  const [tasks, setTasks] = useState(null)
+/** The page's nearest scrolling parent, to come back to the same place in the lesson. */
+function scroller(el) {
+  for (let e = el?.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) return e
+  return document.scrollingElement
+}
+
+const LESSON = 'lesson'
+
+/** The lesson a plan task names, read here. A link to an exercise of this page opens it without leaving the page. */
+function Lesson({ lesson, kind, count, onExercise, onRead }) {
+  const [text, setText] = useState(null)
   const [error, setError] = useState('')
-  const [saved, setSaved] = useState(() => ({ done: {}, drafts: {}, ...load()[kind] }))
-  const [id, setId] = useState(null)
-  const session = useSession('practice', kind === 'sql' ? 'Databases drill: SQL' : 'Databases drill: relational algebra')
-  useEffect(() => {
-    apiRetry('/api/drills').then((r) => { setTasks(r[kind]); setId((r[kind].find((t) => t.id === first) || r[kind].find((t) => !saved.done[t.id]) || r[kind][0]).id) }).catch((e) => setError(e.message))
-  }, []) // eslint-disable-line
-  const save = (patch) => setSaved((s) => { const next = { ...s, ...patch(s) }; store({ [kind]: next }); return next })
-  if (error) return <div className="card">{error}</div>
-  if (!tasks) return <div className="muted"><Loader2 size={15} className="spin" /> Loading…</div>
-  const at = tasks.findIndex((t) => t.id === id), task = tasks[at]
-  const solved = (how) => {
-    if (!saved.done[id] || (how === 'alone' && saved.done[id] !== 'alone')) session.count(how === 'alone' ? 'independent' : 'guided')
-    save((s) => ({ done: { ...s.done, [id]: s.done[id] === 'alone' ? 'alone' : how } }))
+  useEffect(() => { api(`/api/notes/file?path=${encodeURIComponent(lesson.path)}`).then((r) => setText(r.content.replace(/^---\n[\s\S]*?\n---\n/, ''))).catch(() => setError(`The note “${lesson.path}” could not be read.`)) }, [lesson.path])
+  const click = (e) => {
+    const href = e.target.closest('a')?.getAttribute('href') || ''
+    if (href.startsWith(`#/drills/${kind}/`) && onExercise(href.split('/').pop())) { e.preventDefault(); e.stopPropagation() }
   }
   return (
-    <>
-      <div className="drill-list" role="group" aria-label="Exercises">
-        {tasks.map((t, k) => (
-          <button key={t.id} className={`chip ${t.id === id ? 'on' : ''}`} aria-pressed={t.id === id} onClick={() => setId(t.id)}>
-            {saved.done[t.id] ? <Check size={12} className={saved.done[t.id] === 'alone' ? 'ok' : 'muted'} /> : <span className="muted">{k + 1}</span>} {t.skill}
-          </button>
-        ))}
-      </div>
-      <Task key={id} kind={kind} task={task} draft={saved.drafts[id]} onAsk={onAsk} onSolved={solved}
-        onDraft={(x) => save((s) => ({ drafts: { ...s.drafts, [id]: x } }))}
-        onNext={at + 1 < tasks.length ? () => setId(tasks[at + 1].id) : null} />
-    </>
+    <div className="card stack practice-card">
+      <h2>{lesson.title}</h2>
+      {error ? <div className="callout">{error}</div> : text === null ? <p className="muted">Loading…</p> : <div onClickCapture={click}><Markdown source={text} className="topic-lesson" /></div>}
+      <div><button className="btn primary" onClick={onRead}>{count ? `Start the exercise${count > 1 ? 's' : ''}` : 'Finish'} <ArrowRight size={15} /></button></div>
+    </div>
   )
 }
 
-function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
+function Tasks(props) {
+  const { kind } = props
+  const days = usePlanDays()
+  const [tasks, setTasks] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => { apiRetry('/api/drills').then((r) => setTasks(r[kind])).catch((e) => setError(e.message)) }, []) // eslint-disable-line
+  if (error) return <div className="card">{error}</div>
+  if (!tasks || !days) return <div className="muted"><Loader2 size={15} className="spin" /> Loading…</div>
+  return <Exercises {...props} tasks={tasks} days={days} />
+}
+
+function Exercises({ kind, at, onAsk, tasks, days }) {
+  const today = iso(new Date())
+  // fixed while the page is open: marking the task must not change the exercises under the student's hands
+  const [{ lesson, ids }] = useState(() => plannedDrills(pageTasks(days, today, onDrill(kind), at), kind, tasks))
+  const steps = lesson ? [LESSON, ...ids] : ids
+  const [saved, setSaved] = useState(() => ({ done: {}, drafts: {}, when: {}, ...load()[kind] }))
+  const doneToday = (x, s = saved) => (x === LESSON ? s.when[lesson.path] : s.when[x]) === today
+  const [id, setId] = useState(() => {
+    const has = (x) => tasks.some((t) => t.id === x)
+    return has(at.rest) ? at.rest : steps.find((x) => !doneToday(x)) || steps.at(-1) || (tasks.find((t) => !saved.done[t.id]) || tasks[0]).id
+  })
+  const [all, setAll] = useState(false)
+  const [entry, setEntry] = useState(null)
+  const [, run] = useRun()
+  const page = useRef(null)
+  const place = useRef(0) // where the student was in the lesson
+  const session = useSession('practice', kind === 'sql' ? 'Databases drill: SQL' : 'Databases drill: relational algebra', { link: `#/drills/${kind}` })
+  const save = (patch) => setSaved((s) => { const next = { ...s, ...patch(s) }; store({ [kind]: next }); return next })
+  const pick = (x) => {
+    const box = scroller(page.current)
+    if (id === LESSON) place.current = box.scrollTop
+    setId(x)
+    requestAnimationFrame(() => { box.scrollTop = x === LESSON ? place.current : 0 })
+  }
+  const solved = (how) => {
+    if (!doneToday(id) || (how === 'alone' && saved.done[id] !== 'alone')) session.count(how === 'alone' ? 'independent' : 'guided')
+    save((s) => ({ done: { ...s.done, [id]: s.done[id] === 'alone' ? 'alone' : how }, when: { ...s.when, [id]: today } }))
+  }
+  const toPlan = () => { window.location.hash = '/plan' }
+  const finish = () => run(async () => { const e = await session.save(); if (e) setEntry(e); else toPlan() })
+  /** What comes after step `x` once it is done: the next open step of the plan, or the end. */
+  const after = (x) => {
+    const open = steps.filter((y) => y !== x && !doneToday(y))
+    // an exercise opened from the middle of the lesson leads back to it
+    const next = open.includes(LESSON) ? LESSON : open.find((y) => steps.indexOf(y) > steps.indexOf(x)) || open[0]
+    return next ? { label: next === LESSON ? 'Back to the lesson' : 'Next exercise', go: () => pick(next) } : { label: 'Finish', go: finish }
+  }
+  if (entry) return <Report entry={entry} onClose={toPlan} />
+  const k = tasks.findIndex((t) => t.id === id)
+  const next = steps.includes(id) ? after(id) : k + 1 < tasks.length ? { label: 'Next exercise', go: () => pick(tasks[k + 1].id) } : null
+  const name = (x) => (x === LESSON ? lesson.title : tasks.find((t) => t.id === x).skill)
+  const chips = (
+    <div className="drill-list" role="group" aria-label="Exercises">
+      {tasks.map((t, n) => (
+        <button key={t.id} className={`chip ${t.id === id ? 'on' : ''} ${ids.includes(t.id) ? 'planned' : ''}`} title={ids.includes(t.id) ? 'Planned for today' : undefined} aria-pressed={t.id === id} onClick={() => pick(t.id)}>
+          {saved.done[t.id] ? <Check size={12} className={saved.done[t.id] === 'alone' ? 'ok' : 'muted'} /> : <span className="muted">{n + 1}</span>} {t.skill}
+        </button>
+      ))}
+    </div>
+  )
+  return (
+    <div ref={page}>
+      {steps.length > 0 && (
+        <div className="plan-steps">
+          <span className="muted small">Planned for today</span>
+          {steps.map((x) => (
+            <button key={x} className={`chip ${x === id ? 'on' : ''}`} aria-pressed={x === id} onClick={() => pick(x)}>
+              {doneToday(x) ? <Check size={13} className="ok" /> : x === LESSON ? <BookOpen size={13} /> : <span className="muted">{ids.indexOf(x) + 1}</span>} {name(x)}
+            </button>
+          ))}
+          <button className="link small" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Hide the others' : `All ${tasks.length} exercises`}</button>
+        </div>
+      )}
+      {(all || !steps.length) && chips}
+      {lesson && <div hidden={id !== LESSON}><Lesson lesson={lesson} kind={kind} count={ids.length} onExercise={(x) => tasks.some((t) => t.id === x) && (pick(x), true)}
+        onRead={() => { save((s) => ({ when: { ...s.when, [lesson.path]: today } })); after(LESSON).go() }} /></div>}
+      {id !== LESSON && <Task key={id} kind={kind} task={tasks[k]} draft={saved.drafts[id]} onAsk={onAsk} onSolved={solved}
+        onDraft={(x) => save((s) => ({ drafts: { ...s.drafts, [id]: x } }))} next={next} />}
+    </div>
+  )
+}
+
+function Task({ kind, task, draft, onDraft, onSolved, next, onAsk }) {
   const algebra = kind === 'algebra'
   const [value, setValue] = useState(draft ?? (algebra ? [] : ''))
   const [result, setResult] = useState(null)
@@ -205,7 +283,7 @@ function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
           </div>
         </div>
         {plan && <div className="drill-solution"><b>The steps</b><ol>{task.plan.map((x) => <li key={x}>{x}</li>)}</ol><p className="muted small">Write only the first query, without WITH and the brackets, and press Check. It will say that this is not the answer yet, and below that you see its rows. For a later step, keep WITH and the steps so far, and end with SELECT * FROM the step.</p></div>}
-        {result && <Result r={result} onNext={onNext} />}
+        {result && <Result r={result} next={next} />}
         {solution && (
           <div className="drill-solution stack">
             <b>One solution</b>
@@ -219,14 +297,14 @@ function Task({ kind, task, draft, onDraft, onSolved, onNext, onAsk }) {
   )
 }
 
-function Result({ r, onNext }) {
+function Result({ r, next }) {
   if (r.error) return <div className="drill-result bad" role="status">{r.error}</div>
   return (
     <div className="stack" role="status">
       <div className={`drill-result ${r.ok ? 'good' : r.warnings.length ? 'warn' : 'bad'}`}>
         <span>{r.ok ? <Check size={15} /> : <X size={15} />} {r.message}</span>
         {r.warnings.map((w) => <div key={w} className="small">{w}</div>)}
-        {r.ok && onNext && <button className="btn small primary" onClick={onNext}>Next exercise <ArrowRight size={13} /></button>}
+        {r.ok && next && <button className="btn small primary" onClick={next.go}>{next.label} <ArrowRight size={13} /></button>}
       </div>
       {r.tables && <div className="drill-counter">{r.tables.map((t) => <Table key={t.name} {...t} />)}</div>}
       <div className="drill-counter">

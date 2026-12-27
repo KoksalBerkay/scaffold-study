@@ -134,6 +134,99 @@ export function fitDay(tasks, size) {
 /** The app's own page a task links to ("#/practice/quiz/30"), or "" when it links to a file. */
 export const appLink = (t) => (t.link.startsWith('#/') ? t.link : '')
 
+/* ---- What a task has planned on a page of the app: its past-paper questions, or a lesson and drill exercises. ---- */
+
+const PAPER = '#/practice/mistakes/'
+const decoded = (x) => { try { return decodeURIComponent(x) } catch (e) { return x } }
+const paperOf = (link) => (link.startsWith(PAPER) ? decoded(link.slice(PAPER.length)) : '')
+const Q_LIST = String.raw`\bQ ?\d+(?:\s*(?:, and|,|and|&|[–-])\s*Q? ?\d+\b(?! ?min))*`
+
+/** The question numbers in a text, in its order: "Q4–6 and Q9" → [4, 5, 6, 9]. The same reading as planmarks.questions. */
+export function questionsIn(text) {
+  const out = []
+  for (const [part] of text.matchAll(new RegExp(Q_LIST, 'g'))) {
+    for (const [, a, b] of part.matchAll(/(\d+)(?:\s*[–-]\s*Q? ?(\d+))?/g)) {
+      const from = Number(a), to = Number(b || a)
+      for (let n = from; n <= (to - from < 100 ? to : from); n++) if (!out.includes(n)) out.push(n)
+    }
+  }
+  return out
+}
+
+/** The questions a task plans: [{ paper, n }] in working order. `n` null means the whole paper. Besides the ones in its name these are
+ *  the ones its instructions take from a linked paper ("First do Q4 of [Paper](…)") or "from the same paper". */
+export function plannedQuestions(t) {
+  const paper = paperOf(t.link)
+  if (!paper) return []
+  const named = questionsIn(t.head)
+  const own = named.length ? named.map((n) => ({ paper, n })) : [{ paper, n: null }]
+  const before = [], after = []
+  const other = new RegExp(`(${Q_LIST})(?:(?!Q ?\\d)[^.\\[])*?\\b(?:of|from|in) (?:\\[[^\\]]*\\]\\((${PAPER}[^)\\s]+)\\)|the same paper)`, 'g')
+  for (const sentence of t.raw.slice(t.raw.indexOf(t.link) + t.link.length).split(/(?<=[.!?])\s+/)) {
+    for (const [, list, link] of sentence.matchAll(other)) {
+      const more = questionsIn(list).map((n) => ({ paper: link ? paperOf(link) : paper, n }))
+      ;(/\b(?:first|warm|begin|start)/i.test(sentence) ? before : after).push(...more)
+    }
+  }
+  return [...before, ...own, ...after]
+}
+
+/** The practice questions of these tasks, in working order, each once. */
+export function plannedItems(tasks, items) {
+  const out = []
+  for (const { paper, n } of tasks.flatMap(plannedQuestions)) {
+    for (const x of items) if ((n === null ? x.source.startsWith(`${paper}, Q`) : x.source === `${paper}, Q${n}`) && !out.includes(x)) out.push(x)
+  }
+  return out
+}
+
+/** What the tasks plan on the drill page `kind`: { lesson: { path, title } | null, ids }. The exercises are the ones named in bold or
+ *  linked, or "Exercises 1 to 5". `exercises`: [{ id, skill }] in the page's order. */
+export function plannedDrills(tasks, kind, exercises) {
+  const ids = []
+  let lesson = null
+  const add = (x) => { if (x && !ids.includes(x.id)) ids.push(x.id) }
+  for (const t of tasks) {
+    const base = `#/drills/${kind}`
+    const own = t.link === base || t.link.startsWith(`${base}/`)
+    const text = own ? t.raw.replace(t.link, '') : t.raw
+    const count = ids.length
+    for (const [, bold, id] of text.matchAll(new RegExp(`\\*\\*(.+?)\\*\\*|\\]\\(${base}/([^)\\s]+)\\)`, 'g'))) {
+      add(exercises.find((x) => (bold ? x.skill.toLowerCase() === bold.trim().replace(/[.:,]$/, '').toLowerCase() : x.id === decoded(id))))
+    }
+    const range = ids.length === count && text.match(/\bexercises? (\d+)(?:\s*(?:to|[–-])\s*(\d+))?/i)
+    if (range) exercises.slice(range[1] - 1, Number(range[2] || range[1])).forEach(add)
+    if (ids.length === count && own) add(exercises.find((x) => `${base}/${x.id}` === t.link))
+    const note = own && !lesson && t.raw.match(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/)
+    if (note) lesson = { path: `${note[1].trim().replace(/\.md$/i, '')}.md`, title: (note[2] || note[1].split('/').pop()).trim() }
+  }
+  return { lesson, ids }
+}
+
+/** The end of a page address that starts a plan task: "today/12", 12 being the task's line. → { rest, start, line } */
+export function splitStart(arg = '') {
+  const m = arg.match(/(?:^|\/)today(?:\/(\d+))?$/)
+  return m ? { rest: arg.slice(0, m.index), start: true, line: Number(m[1]) || 0 } : { rest: arg, start: false, line: 0 }
+}
+
+/** The address of the page a task links to, opened at the task's own first step where the page can do that. */
+export const startLink = (t) => {
+  const drills = t.link.match(/^#\/drills\/(?:sql|algebra)(?=\/|$)/)
+  return drills ? `${drills[0]}/today/${t.line}` : paperOf(t.link) ? `${t.link}/today/${t.line}` : appLink(t)
+}
+
+/** The open tasks a page belongs to: today's, or the one that was started (`line`), which can be from an earlier day. */
+export function pageTasks(days, todayIso, belongs, { start = false, line = 0 } = {}) {
+  const today = (days.find((d) => d.date === todayIso)?.tasks || []).filter((t) => !t.done && belongs(t))
+  if (!start) return today
+  const all = [...today, ...stillOpen(days, todayIso).filter(belongs)]
+  const one = all.filter((t) => t.line === line)
+  return one.length ? one : today.length ? today : all.slice(-1)
+}
+export const onDrill = (kind) => (t) => t.raw.includes(`](#/drills/${kind})`) || t.raw.includes(`](#/drills/${kind}/`)
+/** `paper` '' : any task with past-paper questions. */
+export const onPaper = (paper) => (t) => !!paperOf(t.link) && (!paper || paperOf(t.link) === paper)
+
 /** Whether the task's file is in a code project (a source file or a README), so the work is code and not a written answer. */
 export const isProject = (t) => /\.(java|py|c|h|cpp|hpp|js|jsx|ts|tsx|go|rs|kt|swift|cs|sql|xml|gradle)$|\/readme\.md$/i.test(t.link)
 

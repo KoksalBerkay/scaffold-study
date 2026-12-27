@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Check, X, Clock, Send, Coffee, MessageSquare, PenLine, Play, Target, Undo2, Zap } from 'lucide-react'
-import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, iso, nice, openResumes, parseDays, resumeOf, savedMark, stillOpen } from '../today'
+import { aloneFirst, appLink, checkInMessage, daySizes, firstAction, fitDay, iso, nice, openResumes, parseDays, resumeOf, savedMark, startLink, stillOpen } from '../today'
 import { api } from '../api'
 import LogTime from './StudyLog'
 import Markdown from './Markdown'
@@ -53,7 +53,7 @@ function TaskRow({ t, m, state, setState, onSave, onUndo, busy, onStudy, onSolo,
         )}
       </div>
       <div className="today-actions">
-          {appLink(t) ? <a className="btn small primary" href={appLink(t)}><Zap size={13} /> {appLink(t).includes('/quiz') ? 'Open the quiz' : 'Open the questions'}</a>
+          {appLink(t) ? <a className="btn small primary" href={startLink(t)}><Play size={13} /> Start</a>
             : resume ? <><a className="btn small primary" href={`#/chat/${resume.chat}`}><MessageSquare size={13} /> Resume</a>{solo}</>
               : aloneFirst(t) ? [solo, tutor] : [tutor, solo]}
           <button aria-expanded={s.status === 'done'} className={s.status === 'done' ? 'on ok' : ''} onClick={() => toggle('done')}><Check size={13} /> Done</button>

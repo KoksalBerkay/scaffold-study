@@ -120,6 +120,7 @@ class Questions(Fresh):
         await practice.skip({"key": "starter:sample-two"})
         view = next(i for i in (await practice.overview())["items"] if i["key"] == "starter:sample-two")
         self.assertEqual((view["state"], view["due"]), ("new", False))
+        self.assertTrue(view["handled_today"])  # a plan task goes on with its next question
 
     async def test_custom_question_and_bad_input(self):
         key = (await practice.add_custom({"prompt": "What is the sample rule?", "answer": ""}))["key"]
