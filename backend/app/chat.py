@@ -182,6 +182,8 @@ def list_chats():
             meta = read_json(m)
             if not isinstance(meta, dict) or meta.get("kind") == "planner":
                 continue  # half-written/damaged, or the study-plan chat (shown under Study plan)
+            if meta.get("exercise") and not (d / "transcript.jsonl").exists():
+                continue  # opened beside an exercise, and nothing was asked
             if meta.get("harness") and not meta.get("folder"):
                 # show test conversations in their own folder, with readable titles
                 meta["folder"] = ensure_folder(TEST_FOLDER)
@@ -292,6 +294,8 @@ def create_chat(body: dict = Body(default={})):
             "pinned_files": body.get("pinned_files") or [], "notes_touched": [], "harness": bool(body.get("harness")),
             "badge": body.get("badge"),
             "folder": body.get("folder") if body.get("folder") in {f["id"] for f in load_folders()} else None}
+    if body.get("exercise"):
+        meta["exercise"] = body["exercise"]  # {"kind", "id"}: this chat is shown beside that exercise (exercise.py)
     if body.get("solo"):
         meta["solo"] = str(body["solo"])[:40]  # the id of the log entry of the attempt this chat marks (practice.py)
     if meta["task"] and not meta["harness"]:
@@ -525,6 +529,10 @@ def build_context(meta: dict, user_text: str) -> tuple[str, str, list[str], list
     """Returns (context for the tutor, material excerpt for the reviewer, what was found, for the activity log)."""
     root = materials_dir()
     parts = [f"Today is {today_str()}."]
+    if meta.get("exercise"):
+        from . import exercise
+        text, images, found = exercise.context(meta["exercise"])  # what is on the screen, instead of whatever the course files match
+        return f"{parts[0]}\n\n{text}", text, found, images
     material_used = []
     found: list[str] = []
     extra_images: list[str] = []
@@ -765,7 +773,7 @@ def review_input(user_msg: dict, prior: list[dict], material_used: str, draft: s
 
 
 async def review_loop(draft: str, user_msg: dict, prior: list[dict], material_used, images: list[str],
-                      course: str | None, settings: dict, act, revise, review: dict, used_tools: bool = True):
+                      course: str | None, settings: dict, act, revise, review: dict, used_tools: bool = True, rules: str = ""):
     """Reviewer ⇄ author rounds. `revise(feedback, n)` yields events and finally ("result", new_draft).
     A routine continuation with nothing to check skips them (fastpath.py; never when the Tutor `used_tools`).
     `material_used` is a string, or a function that builds it, called again before every round (so a revision's
@@ -778,7 +786,7 @@ async def review_loop(draft: str, user_msg: dict, prior: list[dict], material_us
         yield act("approved", "Routine continuation with nothing new to check: review skipped")
         review["skipped"], review["final"] = "routine", "skipped"
         return
-    rsys = render_prompt("reviewer", course=course)
+    rsys = render_prompt("reviewer", course=course) + (f"\n\n# The rules this answer had to follow. They come before the ones above\n{rules}" if rules else "")
     max_rounds = int(settings.get("max_review_rounds", 2))
     for r in range(max_rounds + 1):
         draft = normalize_math(draft)  # Scaffold fixes math delimiters itself: never spend a review round on them
@@ -903,7 +911,7 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     course = chat_course(meta)
     # stable parts first (instructions, then the conversation), this message's context last: the provider can reuse
     # the cached prefix on every turn instead of paying for the whole prompt again
-    system = render_prompt("tutor", course=course) + "\n" + TOOL_PROTOCOL
+    system = render_prompt("tutor", course=course) + "\n" + TOOL_PROTOCOL + ("\n\n" + render_prompt("exercise") if meta.get("exercise") else "")
     cinfo: dict = {}
     convo = history_for_model(cid, prior + [user_msg], cinfo)
     convo[-1] = {**convo[-1], "content": convo[-1]["content"] + "\n\n=== CONTEXT FOR THIS MESSAGE (loaded by the app) ===\n" + context}
@@ -969,7 +977,7 @@ async def tutor_turn(cid: str, body: dict, review: bool | None = None, backgroun
     # the Reviewer must see every image the Tutor saw (a screenshot sent earlier in the chat, pages it looked up)
     seen_images = list(dict.fromkeys(p for m in convo for p in (m.get("images") or [])))
     async for ev in review_loop(draft, user_msg, prior, material_used, seen_images, course, settings, act, revise, review,
-                                used_tools=bool(tool_log)):
+                                used_tools=bool(tool_log), rules=render_prompt("exercise") if meta.get("exercise") else ""):
         if isinstance(ev, tuple):
             draft = ev[1]
         else:
@@ -1023,8 +1031,11 @@ def worth_memory(reply: str) -> bool:
 
 
 def auto_notes_here(cid: str, settings: dict) -> bool:
-    """Chats about a code project (labs, exam projects) get no automatic notes unless the student wants them."""
+    """Chats about a code project (labs, exam projects) get no automatic notes unless the student wants them. A chat beside a drill gets none:
+    the lesson is already in the notes, and every small step of a try would add to it."""
     from . import projects
+    if (load_meta(cid).get("exercise") or {}).get("kind") in ("sql", "algebra"):
+        return False
     return bool(settings.get("notes_for_projects")) or not projects.chat_project(load_meta(cid))
 
 

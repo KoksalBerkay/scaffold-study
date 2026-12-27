@@ -552,7 +552,9 @@ function MaterialPicker({ onPick, onClose }) {
   )
 }
 
-export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChanged }) {
+/** `beside`: { before, asks } when the chat stands next to an exercise (TutorPanel): no header, `asks` are messages to send with one
+ *  click, and `before()` runs before every message. */
+export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChanged, beside }) {
   const toast = useToast()
   const [chat, setChat] = useState(null)
   const back = wayBack(chatId) // opened from the middle of a topic session
@@ -740,7 +742,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     setBusy(null)
     if (res.error && c.messages?.length && c.messages[c.messages.length - 1].role === 'user') setFailed(res.error)
     else if (res.error) toast({ kind: 'error', title: 'The tutor could not answer', text: res.error, timeout: 10000 })
-    taRef.current?.focus()
+    if (!beside) taRef.current?.focus() // beside an exercise the student may be typing the answer
   }
 
   const [slashActive, setSlashActive] = useState(0)
@@ -761,6 +763,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     if (cmd && COMMANDS.some((c) => c.name === cmd[1].toLowerCase()) && a.length === 0) return runCommand(cmd[1].toLowerCase(), cmd[2] || '')
     if ((!body && a.length === 0) || a.some((x) => x.uploading)) return
     followBottom()
+    if (beside) try { await beside.before() } catch (e) { return toast({ kind: 'error', title: 'Not sent', text: e.message }) }
     if (busy) {
       // the AI is still answering: queue it (Enter) or steer the current answer (⌘/Ctrl+Enter)
       setText(''); setAtts([])
@@ -878,10 +881,10 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     )
   }
 
-  const empty = messages.length === 0 && !busy && chat?.kind !== 'planner'
+  const empty = messages.length === 0 && !busy && chat?.kind !== 'planner' && !beside
   const needFolder = chat?.kind === 'planner' && settings && !settings.materials_path
   const tutor = settings?.roles?.tutor
-  const showWs = !!chat && chat.kind !== 'planner' && wsOpen
+  const showWs = !!chat && chat.kind !== 'planner' && wsOpen && !beside
   const project = inProject(chat)
   const answering = settings && chatModel(chat, tutor)
   const assistant = project && answering ? (answering.provider === 'codex' ? 'Codex' : PROVIDER_NAME[answering.provider]) : ''
@@ -900,10 +903,11 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
       onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false) }}
       onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles([...e.dataTransfer.files]) }}>
-      <header className="chat-head">
+      {!beside && <header className="chat-head">
         <div className="chat-title">
           <h2>{chat?.title || 'New chat'}</h2>
           {back && <a className="btn small primary" href={back}><ArrowLeft size={13} /> Back to your questions</a>}
+          {['sql', 'algebra'].includes(chat?.exercise?.kind) && <a className="btn small" href={`#/drills/${chat.exercise.kind}/${chat.exercise.id}`}><ArrowLeft size={13} /> Back to the exercise</a>}
           {chat?.task && <span className="task-chip"><CalendarCheck size={13} /> From your plan</span>}
           {chat?.badge && <span className={`chat-badge ${/on$/.test(chat.badge) ? 'on' : ''}`}>Test run · {chat.badge}</span>}
           {chat?.codex && <span className="codex-chip" title={`Linked to your Codex chat (folder: ${chat.codex.cwd}). While it is open in the Codex app, the model selected there is used instead of the one here.`}><Terminal size={12} /> Codex chat</span>}
@@ -933,7 +937,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             {chatPicker}
           </div>
         )}
-      </header>
+      </header>}
 
       <div className="messages" ref={listRef} onScroll={onListScroll} onWheel={onListWheel}>
         {empty && (
@@ -987,6 +991,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             onChosen={async (s2, msg) => { setSettings(s2); send(msg, []) }} />
         )}
         <div className="composer-dock">
+        {beside && !busy && !text && <div className="tutor-asks">{beside.asks.map((a) => <button key={a} className="chip" onClick={() => send(a, [])}>{a}</button>)}</div>}
         {text.startsWith('/') && <SlashMenu text={text} active={slashActive} onPick={(c) => { if (c.hint) { setText(`/${c.name} `); taRef.current?.focus() } else runCommand(c.name, '') }} />}
         <div className={`composer ${busy ? 'is-busy' : ''}`}>
           <QueueList queue={queue} busy={!!busy} onRemove={unqueue} onSendNow={sendQueuedNow} />
@@ -995,7 +1000,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
             ref={taRef}
             rows={1}
             value={text}
-            placeholder={busy ? 'Add a follow-up… (↵ queues it, ⌘↵ steers now)' : chat?.kind === 'planner' ? (needFolder ? 'Choose your materials folder first, or just say hi' : 'Answer the planner, or tell it how your studying went…') : 'Ask, answer, or paste a screenshot. Math like x^2 is fine.'}
+            placeholder={busy ? 'Add a follow-up… (↵ queues it, ⌘↵ steers now)' : chat?.kind === 'planner' ? (needFolder ? 'Choose your materials folder first, or just say hi' : 'Answer the planner, or tell it how your studying went…') : beside ? 'Ask about this exercise' : 'Ask, answer, or paste a screenshot. Math like x^2 is fine.'}
             onChange={(e) => { setText(e.target.value); setSlashActive(0) }}
             onPaste={onPaste}
             onKeyDown={(e) => {
@@ -1025,7 +1030,7 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
               {busy
                 ? <><span className="live-dot" /> {assistant ? `${assistant} is answering` : chat?.kind === 'planner' ? 'The planner is working' : 'The tutor is answering'} · <kbd>↵</kbd> queue · <kbd>⌘↵</kbd> steer</>
                 : text ? <><kbd>⇧↵</kbd> new line</>
-                  : <><kbd>/</kbd> commands · paste or drop screenshots</>}
+                  : !beside && <><kbd>/</kbd> commands · paste or drop screenshots</>}
             </div>
             <div className="send-group">
               {busy && (text.trim() || atts.length > 0) && (

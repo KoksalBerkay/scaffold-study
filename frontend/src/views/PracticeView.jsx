@@ -6,9 +6,10 @@ import AnswerBox, { Stopwatch } from '../components/AnswerBox'
 import { ChoiceButtons, Options, QuizQuestion, Solution, questionLabel } from '../components/QuizQuestion'
 import { Report, post, useDraft, usePlanDays, useRun, useSession } from '../components/session'
 import { Segmented, useToast } from '../components/ui'
-import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, askAbout, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
+import { COUNT_LABEL, LONG, MARKS, MISTAKE_LABEL, STATE_LABEL, VERDICT_LABEL, clock, mistakesByCourse, noteText, openPapers, pickSession, practiceRoute, splitChoice, withChoice, questionNumber, quizRound } from '../practice'
 import { iso, onPaper, pageTasks, plannedItems, splitStart } from '../today'
 import { KIND_LABEL } from '../workspace'
+import TutorPanel from '../components/TutorPanel'
 import Topics from './TopicsView'
 
 const TABS = [
@@ -144,6 +145,7 @@ function DueSession({ items, onEnd, onAsk, place, link }) {
   const [failed, setFailed] = useState(false)
   const [marking, setMarking] = useState('')
   const [working, setWorking] = useState(false) // going on with an answer the tutor already explained
+  const [tutor, setTutor] = useState(false) // the chat beside this question. It opens once the answer was handed in
   const missed = useRef([])
   const counted = useRef(null) // the result this question has in the session, so finishing it does not count it twice
   const card = useRef(null)
@@ -154,7 +156,7 @@ function DueSession({ items, onEnd, onAsk, place, link }) {
 
   const advance = async (q) => {
     if (i + 1 < q.length) {
-      setQueue(q); setI(i + 1); setText(q[i + 1].draft); setAtts([]); setMarked(null); setAnswer(null); setFailed(false); setWorking(false); setStarted(Date.now())
+      setQueue(q); setI(i + 1); setText(q[i + 1].draft); setAtts([]); setMarked(null); setAnswer(null); setFailed(false); setWorking(false); setTutor(false); setStarted(Date.now())
       counted.current = null
       return
     }
@@ -197,20 +199,15 @@ function DueSession({ items, onEnd, onAsk, place, link }) {
   })
   const skip = () => run(async () => { await drafts.flush(); await post('/api/practice/skip', { key: item.key }); await advance(queue) })
   const empty = !text.trim() && !atts.length
-  // the question, the attempt and the marking go into a new chat. The result is saved already
-  const ask = () => run(async () => {
-    await drafts.flush()
-    await session.save()
-    const picture = (url, k) => ({ id: url.split('/').pop(), name: `question ${k + 1}.png`, kind: 'image', url })
-    await onAsk(askAbout(item, text, marked), { title: item.skill }, [...item.images.map(picture), ...atts])
-  })
   const closed = (!!marked && !working) || !!answer
   const { choice, work } = splitChoice(text, item.options)
   const end = () => run(async () => { await drafts.flush(); onEnd(await session.save(), missed.current, true) })
+  const askTutor = <button className={`btn ${tutor ? '' : 'ghost'}`} aria-expanded={tutor} onClick={() => setTutor(!tutor)}><MessageSquareText size={15} /> {tutor ? 'Close the tutor' : 'Ask the tutor about it'}</button>
   const nextLabel = i + 1 < queue.length || (place && place.at + 1 < place.of) ? 'Next question' : 'Finish'
   const unfinished = marked && marked.verdict !== 'correct' && marked.result !== 'independent'
 
   return (
+    <div className={tutor ? 'with-tutor' : ''}>
     <div className="card stack practice-card" ref={card}>
       <div className="row between small muted">
         <span className="row"><span>Question {place ? place.at + 1 : i + 1} of {place ? place.of : queue.length}</span>{!closed && <Stopwatch key={i} started={started} hint={`of about ${item.minutes} min`} />}</span>
@@ -235,6 +232,7 @@ function DueSession({ items, onEnd, onAsk, place, link }) {
           <span className="grow" />
           {working ? <button className="btn ghost" onClick={() => run(async () => { await drafts.flush(); await next(marked.result) })} disabled={busy}>{nextLabel} <ArrowRight size={15} /></button>
             : <button className="btn ghost" onClick={skip} disabled={busy}><SkipForward size={15} /> Not today</button>}
+          {working && askTutor}
         </div>}
       </div>
       {marked && !working ? <>
@@ -242,8 +240,11 @@ function DueSession({ items, onEnd, onAsk, place, link }) {
         <div className="row">
           {unfinished && <button className="btn primary" disabled={busy} onClick={goOn}><Pencil size={15} /> Keep working on my answer</button>}
           <button className={`btn ${unfinished ? '' : 'primary'}`} autoFocus={!unfinished} disabled={busy} onClick={() => run(() => next(marked.result))}>{nextLabel} <ArrowRight size={15} /></button>
-          {onAsk && <button className="btn ghost" disabled={busy} onClick={ask}><MessageSquareText size={15} /> Ask the tutor about it</button>}</div>
+          {askTutor}</div>
       </> : answer ? <div className="ws-answer"><Answer answer={answer} /><MarkButtons busy={busy} onMark={markSelf} /></div> : working && <Marked marked={marked} reading />}
+    </div>
+    {tutor && <TutorPanel key={item.key} exercise={{ kind: 'practice', id: item.key }} title={`${item.source ? `${item.source}: ` : ''}${item.skill}`} course={item.course}
+      asks={["I don't understand. Show me this step.", 'Where does my answer go wrong?', 'Explain the whole solution from the start.']} state={() => ({ work: text, photos: atts })} onClose={() => setTutor(false)} />}
     </div>
   )
 }

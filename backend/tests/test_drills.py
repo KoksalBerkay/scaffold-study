@@ -7,7 +7,7 @@ from app import drills
 
 
 def sql(tid, text):
-    return drills.check_answer({"id": tid, "sql": text})
+    return drills.run_check({"id": tid, "sql": text})
 
 
 class References(unittest.TestCase):
@@ -16,7 +16,7 @@ class References(unittest.TestCase):
             with self.subTest(t["id"]):
                 self.assertTrue(sql(t["id"], t["sql"])["ok"])
                 if t.get("algebra"):
-                    self.assertTrue(drills.check_answer({"id": t["id"], "steps": t["algebra"]})["ok"])
+                    self.assertTrue(drills.run_check({"id": t["id"], "steps": t["algebra"]})["ok"])
                 self.assertEqual(drills.solution(t["id"])["sql"].split(), t["sql"].split())
 
     def test_the_random_tables_can_tell_answers_apart(self):
@@ -96,7 +96,7 @@ class Mistakes(unittest.TestCase):
 
 class Algebra(unittest.TestCase):
     def go(self, tid, *steps):
-        return drills.check_answer({"id": tid, "steps": [drills._j(*s) for s in steps]})
+        return drills.run_check({"id": tid, "steps": [drills._j(*s) for s in steps]})
 
     def test_missing_join_condition_is_caught(self):
         r = self.go("two-different", ("join", "RIDE", "RIDE", "A.StationID <> B.StationID", "A", "B"), ("project", "T1", "", "A.RiderID"))

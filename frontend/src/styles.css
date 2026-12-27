@@ -1209,6 +1209,21 @@ a.btn { text-decoration: none; }
 .drill-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .drill-list .chip { display: inline-flex; align-items: center; gap: 5px; }
 .drill-list .chip.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+/* the tutor beside an exercise: the page gets wider, the exercise and its tables stay on the left */
+.plan.practice:has(.with-tutor) { max-width: 1560px; }
+.with-tutor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 16px; align-items: start; }
+.with-tutor > .tutor-panel { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
+.tutor-panel { position: sticky; top: 14px; height: calc(100vh - 28px); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.tutor-panel-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--border); }
+.pins > .card.tutor-panel { display: flex; }
+.tutor-panel > p, .tutor-panel > .callout { margin: 16px; }
+.tutor-panel .chat-layout { flex: 1; height: auto; min-height: 0; }
+.tutor-panel .messages { padding: 16px 16px 30px; gap: 16px; }
+.tutor-panel .avatar { display: none; }
+.tutor-panel .msg.user .bubble { max-width: 92%; }
+.tutor-panel .composer-wrap { padding: 0 12px 12px; margin-top: 0; background: none; }
+.tutor-asks { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; }
+.tutor-asks .chip { border-style: solid; background: var(--panel-2); color: var(--text); }
 .drill-list .chip.planned { border-style: solid; border-color: var(--accent); }
 .plan-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--accent-soft); }
 .plan-steps .chip { display: inline-flex; align-items: center; gap: 6px; border-style: solid; background: var(--panel); color: var(--text); }
@@ -1251,7 +1266,12 @@ a.btn { text-decoration: none; }
   .role-row.v2 .mp, .backup-row .grow { min-width: 0; }
   .drill-step { flex-wrap: wrap; } .drill-step-body { order: 3; flex-basis: 100%; } .drill-step > .icon-btn { margin-left: auto; }
 }
-@media (max-width: 1240px) { .drill-task { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 1241px) { .drill-task.with-tutor { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+@media (max-width: 1240px) {
+  .drill-task, .with-tutor { grid-template-columns: minmax(0, 1fr); }
+  .with-tutor { grid-template-rows: none; }
+  .with-tutor > .tutor-panel { grid-column: 1; grid-row: auto; align-self: stretch; position: static; height: 80vh; flex: none; }
+}
 /* SQL drills: the question and the query stay in sight while the tables scroll. With little room only the query does. */
 .pins { align-items: stretch; }
 .pins .drill-pin { position: sticky; top: 0; z-index: 2; margin: -20px -20px 0; padding: 20px 20px 12px; border-radius: var(--radius); background: var(--panel); }

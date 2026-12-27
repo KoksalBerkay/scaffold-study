@@ -6,6 +6,7 @@ import Markdown from '../components/Markdown'
 import { OP, OPS, newStep, removeStep, tree } from '../drills/algebra'
 import { round } from '../drills/quick'
 import { LETTERS, letterForKey } from '../practice'
+import TutorPanel from '../components/TutorPanel'
 import { Report, usePlanDays, useRun, useSession } from '../components/session'
 
 const DRILLS = [
@@ -33,7 +34,7 @@ export default function DrillsView({ drill, onAsk }) {
           <div className="page-head">
             <div><a className="link small back-link" href="#/drills"><ArrowLeft size={13} /> Drills</a><h1>{d.title}</h1><p className="muted">{d.course}</p></div>
           </div>
-          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} at={at} onAsk={onAsk} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
+          {d.id === 'sql' || d.id === 'algebra' ? <Tasks key={d.id} kind={d.id} at={at} /> : <Quick key={d.id} drill={d} onAsk={onAsk} />}
         </>
       )}
     </div>
@@ -174,7 +175,7 @@ function Tasks(props) {
   return <Exercises {...props} tasks={tasks} days={days} />
 }
 
-function Exercises({ kind, at, onAsk, tasks, days }) {
+function Exercises({ kind, at, tasks, days }) {
   const today = iso(new Date())
   // fixed while the page is open: marking the task must not change the exercises under the student's hands
   const [{ lesson, ids }] = useState(() => plannedDrills(pageTasks(days, today, onDrill(kind), at), kind, tasks))
@@ -187,6 +188,7 @@ function Exercises({ kind, at, onAsk, tasks, days }) {
   })
   const [all, setAll] = useState(false)
   const [entry, setEntry] = useState(null)
+  const [tutor, setTutor] = useState(false) // stays open from one exercise to the next; each has its own chat
   const [, run] = useRun()
   const page = useRef(null)
   const place = useRef(0) // where the student was in the lesson
@@ -240,30 +242,33 @@ function Exercises({ kind, at, onAsk, tasks, days }) {
       {(all || !steps.length) && chips}
       {lesson && <div hidden={id !== LESSON}><Lesson lesson={lesson} kind={kind} count={ids.length} onExercise={(x) => tasks.some((t) => t.id === x) && (pick(x), true)}
         onRead={() => { save((s) => ({ when: { ...s.when, [lesson.path]: today } })); after(LESSON).go() }} /></div>}
-      {id !== LESSON && <Task key={id} kind={kind} task={tasks[k]} draft={saved.drafts[id]} onAsk={onAsk} onSolved={solved}
+      {id !== LESSON && <Task key={id} kind={kind} task={tasks[k]} draft={saved.drafts[id]} lesson={lesson?.path} tutor={tutor} onTutor={setTutor} onSolved={solved}
         onDraft={(x) => save((s) => ({ drafts: { ...s.drafts, [id]: x } }))} next={next} />}
     </div>
   )
 }
 
-function Task({ kind, task, draft, onDraft, onSolved, next, onAsk }) {
+const ASKS = ['What do I change now?', "I don't understand. Show me this step.", 'Show me the whole solution and explain it.']
+
+function Task({ kind, task, draft, lesson, onDraft, onSolved, next, tutor, onTutor }) {
   const algebra = kind === 'algebra'
   const [value, setValue] = useState(draft ?? (algebra ? [] : ''))
   const [result, setResult] = useState(null)
   const [solution, setSolution] = useState(null)
   const [plan, setPlan] = useState(false) // the steps in words, before the solution
+  const [asked, setAsked] = useState(false) // the tutor helped with this one today
+  useEffect(() => { api(`/api/exercise/chat?kind=${kind}&id=${encodeURIComponent(task.id)}`).then((r) => r.asked_today && setAsked(true)).catch(() => {}) }, []) // eslint-disable-line
   const [busy, run] = useRun()
   const change = (v) => { setValue(v); onDraft(v) }
   const check = () => run(async () => {
-    const r = await api('/api/drills/check', { method: 'POST', body: { id: task.id, [algebra ? 'steps' : 'sql']: value } })
+    const r = await api('/api/drills/check', { method: 'POST', body: { id: task.id, [algebra ? 'steps' : 'sql']: value, text: written } })
     setResult(r)
-    if (r.ok) onSolved(solution || plan ? 'helped' : 'alone')
+    if (r.ok) onSolved(solution || plan || asked ? 'helped' : 'alone')
   })
   const show = () => run(async () => setSolution(await api(`/api/drills/${task.id}/solution`)))
   const written = algebra ? value.map((s, i) => `T${i + 1} = ${describe(s)}`).join('\n') : value
-  const ask = () => onAsk(`I am stuck on this Databases drill (${algebra ? 'relational algebra' : 'SQL'}).\n\n${task.text}\n\nTables: ${task.tables.map((t) => `${t.name}(${t.columns.join(', ')})`).join('; ')}\n\nMy answer so far:\n\n\`\`\`${algebra ? '' : 'sql'}\n${written || '(nothing yet)'}\n\`\`\`${result && !result.ok ? `\n\nThe check says: ${result.error || result.message}` : ''}\n\nDon't show me the solution. Help me find the next step.`, { title: `${algebra ? 'Algebra' : 'SQL'}: ${task.skill}` })
   return (
-    <div className={`drill-task ${algebra ? '' : 'pins'}`}>
+    <div className={`drill-task ${algebra ? '' : 'pins'} ${tutor ? 'with-tutor' : ''}`}>
       <div className="card stack">
         {/* an SQL query stays in sight while the tables scroll: typing would scroll the page back to a box out of sight */}
         <div className="drill-pin stack">
@@ -276,7 +281,7 @@ function Task({ kind, task, draft, onDraft, onSolved, next, onAsk }) {
                   onChange={(e) => change(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); check() } }} />}
             <div className="row wrap">
               <button className="btn primary" disabled={busy || !value.length} onClick={check}><Play size={14} /> Check</button>
-              <button className="btn ghost" onClick={ask}><MessageSquare size={14} /> Ask the tutor</button>
+              <button className={`btn ${tutor ? '' : 'ghost'}`} aria-expanded={tutor} onClick={() => onTutor(!tutor)}><MessageSquare size={14} /> {tutor ? 'Close the tutor' : 'Ask the tutor'}</button>
               {!algebra && task.plan.length > 0 && !plan && !solution && <button className="btn ghost" onClick={() => setPlan(true)}>Show the steps in words</button>}
               {!solution && <button className="btn ghost" disabled={busy} onClick={show}>Show the solution</button>}
             </div>
@@ -292,6 +297,8 @@ function Task({ kind, task, draft, onDraft, onSolved, next, onAsk }) {
           </div>
         )}
       </div>
+      {tutor && <TutorPanel exercise={{ kind, id: task.id }} title={`${algebra ? 'Algebra' : 'SQL'}: ${task.skill}`} asks={ASKS} onAsked={() => setAsked(true)} onClose={() => onTutor(false)}
+        state={() => ({ work: written, steps: algebra ? value : undefined, lesson })} />}
       <div className="drill-tables">{task.tables.map((t) => <Table key={t.name} {...t} />)}</div>
     </div>
   )

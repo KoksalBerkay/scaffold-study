@@ -4,6 +4,7 @@ An answer is compared with the reference query on the tables the student sees an
 only by luck is caught, with the smallest tables that show why. No model is involved and nothing is stored here."""
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 import sqlite3
@@ -439,26 +440,42 @@ def group_problems(sql: str) -> list[str]:
             plain = [x for x in items if not _AGG.search(x) and re.search(r"[A-Za-z_*]", x)]
             if g:
                 if _AGG.search(g[1]):
-                    out.append("GROUP BY contains an aggregate function. Group by columns only.")
+                    out.append(GROUP_BY_COLUMNS)
                 keys = {x.split(".")[-1].strip().lower() for x in _split(g[1])}
                 for x in plain:
                     if x.split(".")[-1].strip().lower() not in keys:
                         out.append(f"{x} is in SELECT but not in GROUP BY. An exam marks this as a serious mistake.")
             elif plain and any(_AGG.search(x) for x in items):
-                out.append(f"{plain[0]} stands next to an aggregate function, but there is no GROUP BY.")
+                out.append(f"{plain[0]} stands next to a calculated value (COUNT, SUM, MIN, …), but this SELECT has no GROUP BY of its own. A GROUP BY in another SELECT doesn't count for it.")
     return list(dict.fromkeys(out))
 
 
 # ---------------- checking ----------------
 
-def _error(e: Exception) -> str:
+GROUP_BY_COLUMNS = ("GROUP BY can only have columns of the tables. This one has a calculated value (COUNT, SUM, MAX, …, or the name you gave it). "
+                    "The groups are made first, and the value is calculated for each group after that.")
+
+
+def _error(e: Exception, sql: str = "") -> str:
     text = str(e)
+    if m := re.search(r"\b(?:with|,)\s*(\w+)\s*\(\s*select\b", sql, re.I) if "syntax error" in text else None:
+        return f"AS is missing after the name of the step. Write {m[1]} AS ( … )."
+    if "syntax error" in text and re.search(r"\)\s*,\s*select\b", sql, re.I):
+        return "There is a comma before the last SELECT. Commas only stand between the steps."
+    if "syntax error" in text and re.search(r";\s*\w", sql):
+        return "There is a semicolon in the middle. It ends the query, so delete it or move it to the very end."
+    if "not allowed in the GROUP BY" in text:
+        return GROUP_BY_COLUMNS
     if "misuse of aggregate" in text:
-        return "An aggregate function can't stand in WHERE. Use HAVING, or compare with a subquery."
+        return "An aggregate function (COUNT, SUM, AVG, MIN, MAX) can't stand in WHERE. Use HAVING, or compare with a subquery."
     if "interrupted" in text:
         return "This takes too long. Is a join condition missing?"
+    if "one statement" in text and ";" in sql:
+        return "There is a semicolon in the middle. It ends the query, so delete it or move it to the very end."
     if "not authorized" in text or "one statement" in text:
         return "Write one SELECT query (WITH is fine)."
+    if m := re.match(r"no such table: (\w+)", text):
+        return f"There is no table or step called {m[1]}. Check the spelling, and that the step stands before the SELECT that uses it."
     return text[:1].upper() + text[1:] + "."
 
 
@@ -518,7 +535,15 @@ def drills():
 
 
 @router.post("/api/drills/check")
-def check_answer(body: dict = Body(...)):
+async def check_and_keep(body: dict = Body(...)):
+    """The student pressed Check: the result, and the try is kept for the Tutor. `text`: the algebra steps in words."""
+    from . import exercise
+    result = await asyncio.to_thread(run_check, body)
+    exercise.note_try("algebra" if "steps" in body else "sql", body["id"], str(body.get("text") or body.get("sql") or ""), result)
+    return result
+
+
+def run_check(body: dict) -> dict:
     """{"id", "sql"} or {"id", "steps"}. A mistake in the answer itself comes back as {"error"}."""
     task = _task(body.get("id"))
     try:
@@ -543,7 +568,7 @@ def check_answer(body: dict = Body(...)):
     except AlgebraError as e:
         return {"error": str(e)}
     except (sqlite3.Error, sqlite3.Warning) as e:
-        return {"error": _error(e)}
+        return {"error": _error(e, sql)}
 
 
 @router.get("/api/drills/{tid}/solution")
