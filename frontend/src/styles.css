@@ -1191,6 +1191,8 @@ a.btn { text-decoration: none; }
 .solo-clock { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); }
 .answer-box { display: flex; flex-direction: column; gap: 8px; }
 .answer-box .chip { display: inline-flex; align-items: center; gap: 6px; }
+.answer-box .chip img { height: 44px; max-width: 90px; object-fit: cover; border-radius: 6px; }
+.answer-box.over textarea { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .practice-images { display: flex; flex-direction: column; gap: 8px; }
 .practice-images img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border); background: #fff; display: block; }
 .today-actions button.lead { background: var(--accent-soft); border-color: transparent; color: var(--accent); }

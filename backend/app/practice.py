@@ -869,12 +869,17 @@ async def add_log(body: dict = Body(...)):
 
 
 def set_log_mistake(eid: str, mistake: str):
-    """The mistake type the Tutor named when it marked a logged solo attempt."""
+    """The mistake type the Tutor named when it marked a logged solo attempt. "none" only takes back "incomplete", when the missing
+    part came later: a real mistake stays, also when the student then corrects it in the chat."""
     store = load_store()
     entry = next((e for e in store["log"] if e["id"] == eid), None)
-    if entry:
+    if not entry or mistake == "none" and entry.get("mistake") != "incomplete":
+        return
+    if mistake == "none":
+        del entry["mistake"]
+    else:
         entry["mistake"] = mistake
-        save_store(store)
+    save_store(store)
 
 
 @router.patch("/api/practice/log/{eid}")

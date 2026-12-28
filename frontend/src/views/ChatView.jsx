@@ -8,6 +8,7 @@ import {
 import { wayBack } from '../topicSession'
 import { api, apiRetry, follow, setBusy as markBusy, upload } from '../api'
 import Markdown from '../components/Markdown'
+import { dropped, hasFiles } from '../drop'
 import { FolderPicker, Modal, Pitch, useToast } from '../components/ui'
 import ModelPicker, { modelLabel } from '../components/ModelPicker'
 import useLimits from '../components/useLimits'
@@ -701,10 +702,13 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
     }
   }
 
-  const onPaste = (e) => {
-    const files = [...(e.clipboardData?.files || [])]
-    if (files.length) { e.preventDefault(); addFiles(files) }
+  const take = (e, data) => {
+    const { files, problem } = dropped(data)
+    if (files.length || problem) e.preventDefault()
+    if (problem) toast({ kind: 'error', text: problem })
+    else addFiles(files)
   }
+  const onPaste = (e) => take(e, e.clipboardData)
 
   const track = async () => {
     if (tracking.current) return
@@ -900,9 +904,9 @@ export default function ChatView({ chatId, firstMessage, onConsumedFirst, onChan
   return (
     <div className="chat-layout">
     <div className={`chat ${drag ? 'dragging' : ''}`}
-      onDragOver={(e) => { e.preventDefault(); setDrag(true) }}
+      onDragOver={(e) => { if (hasFiles(e.dataTransfer)) { e.preventDefault(); setDrag(true) } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false) }}
-      onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles([...e.dataTransfer.files]) }}>
+      onDrop={(e) => { setDrag(false); take(e, e.dataTransfer) }}>
       {!beside && <header className="chat-head">
         <div className="chat-title">
           <h2>{chat?.title || 'New chat'}</h2>

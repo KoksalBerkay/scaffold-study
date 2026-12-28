@@ -248,7 +248,7 @@ export function soloMessage(t, { minutes, answer = '', stuck = false, project = 
     stuck ? `I'm stuck. This is as far as I got:\n\n${answer.trim() || '(nothing written yet)'}` : `My answer:\n\n${work}`,
     stuck
       ? 'Start from the question and the point where I stopped. Explain that part fully, no hints, then tell me what to do next.'
-      : `Mark it like an examiner, part by part${project ? ' (read my code and run the tests)' : ', against the official solution if there is one'}. Check that I answered every part of the question. Say what is right, what the first mistake is and how to correct it, then what to do next.`,
+      : `Mark it like an examiner, part by part${project ? ' (read my code and run the tests)' : ', against the official solution if there is one'}. Check that I answered every part of the question. Say what is right, what the first mistake is and how to correct it, then what to do next. If you cannot open or read my answer, only say so and leave out the last line.`,
     `${stuck ? 'Finish' : 'End'} with one line "Mistake type:" and one of: concept, method, condition, calculation, syntax, incomplete, none.`,
   ].join('\n\n')
 }

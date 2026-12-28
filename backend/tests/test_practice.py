@@ -506,6 +506,15 @@ class Planning(Fresh):
         cid = new_chat(solo=entry["id"])
         chat._log_mistake(cid, {"content": "Part b is wrong.\n\n**Mistake type:** condition"})
         self.assertIn("mistake type: condition", practice.planner_summary())
+        chat._log_mistake(cid, {"content": "Now it is right.\n\nMistake type: none"})  # corrected with help: the mistake was real
+        self.assertIn("mistake type: condition", practice.planner_summary())
+
+    async def test_an_answer_completed_in_the_chat_is_no_longer_incomplete(self):
+        entry = await practice.add_log({"kind": "study", "task": "Sheet 2", "minutes": 20, "stage": "independent"})
+        cid = new_chat(solo=entry["id"])
+        chat._log_mistake(cid, {"content": "The photo is missing.\n\nMistake type: incomplete"})
+        chat._log_mistake(cid, {"content": "All parts are right.\n\nMistake type: none"})
+        self.assertNotIn("mistake", next(e for e in practice.load_store()["log"] if e["id"] == entry["id"]))
 
     async def _log_call(self):
         with mock.patch.object(planner, "read_plan", return_value={"Quick Plan": "x"}), \

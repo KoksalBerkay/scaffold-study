@@ -1046,7 +1046,7 @@ def _log_mistake(cid: str, asst: dict):
     """A chat that marks a solo attempt names the mistake type: keep it with the logged attempt."""
     from . import practice
     entry, m = load_meta(cid).get("solo"), MISTAKE_LINE.search(asst.get("content") or "")
-    if entry and m and m[1].lower() in practice.MISTAKES:
+    if entry and m and m[1].lower() in (*practice.MISTAKES, "none"):
         practice.set_log_mistake(entry, m[1].lower())
 
 
