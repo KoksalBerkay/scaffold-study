@@ -1,0 +1,8 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+# Real mistakes and hidden errors only, no style rules.
+select = ["F", "E9", "B", "PLE", "BLE001", "S110"]
+# FastAPI declares request parameters as function calls in the defaults.
+ignore = ["B008"]
